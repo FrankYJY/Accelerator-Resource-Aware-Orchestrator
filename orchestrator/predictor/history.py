@@ -1,0 +1,186 @@
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from ..config import PredictorConfig
+from ..types import ResourceDemand, ResourceEstimate, TaskResult, TaskSpec, TaskStatus
+from ..utils import MIB, ensure_dir, percentile, read_json, stable_hash
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class HistoryRecord:
+    task_id: str
+    family: str
+    config_hash: str
+    config: dict[str, Any]
+    status: str
+    error_type: str | None
+    demand_vram: int
+    demand_host: int
+    peak_vram: int
+    peak_host: int
+    duration_s: float | None
+    censored: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+class HistoryStore:
+    def __init__(self, root: str | Path) -> None:
+        self.path = ensure_dir(Path(root) / "predictor") / "records.jsonl"
+        self._records: list[HistoryRecord] = []
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                        self._records.append(HistoryRecord(**data))
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+        except OSError:
+            pass
+
+    def add(self, record: HistoryRecord) -> None:
+        self._records.append(record)
+        ensure_dir(self.path.parent)
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record.to_dict(), ensure_ascii=False, default=str) + "\n")
+
+    def all(self) -> list[HistoryRecord]:
+        return list(self._records)
+
+    def for_key(self, family: str, config_hash: str) -> list[HistoryRecord]:
+        return [r for r in self._records if r.family == family and r.config_hash == config_hash]
+
+    def for_family(self, family: str) -> list[HistoryRecord]:
+        return [r for r in self._records if r.family == family]
+
+
+class HistoryPredictor:
+    """Quantile / max-history predictor.
+
+    It deliberately does not predict duration: the user explicitly excluded
+    duration from scheduling. Failures are kept as censored observations
+    (demand >= observed / estimate at admission time).
+    """
+
+    def __init__(self, config: PredictorConfig, experiment_root: str | Path) -> None:
+        self.config = config
+        self.store = HistoryStore(experiment_root)
+
+    @staticmethod
+    def config_hash(config: dict[str, Any]) -> str:
+        return stable_hash(config)
+
+    def estimate(self, spec: TaskSpec) -> ResourceEstimate:
+        key = self.config_hash(spec.config)
+        exact = self.store.for_key(spec.family, key)
+        family = self.store.for_family(spec.family)
+
+        if exact:
+            vram, host, source, confidence = self._estimate_from(exact, "exact")
+        elif family:
+            vram, host, source, confidence = self._estimate_from(family, "family")
+        else:
+            vram = int(self.config.default_vram_mib * MIB)
+            host = int(self.config.default_host_mib * MIB)
+            source = "default"
+            confidence = 0.1
+
+        demand = ResourceDemand(
+            vram_bytes=int(vram),
+            host_mem_bytes=int(host),
+            confidence=float(confidence),
+            source=source,
+        )
+        return ResourceEstimate(demand=demand, feasibility="unknown", reason=source)
+
+    def _estimate_from(
+        self, records: list[HistoryRecord], kind: str
+    ) -> tuple[int, int, str, float]:
+        if not records:
+            return 0, 0, "default", 0.0
+        successes = [r for r in records if r.status == TaskStatus.SUCCEEDED.value]
+        censored = [r for r in records if r.censored]
+        if successes:
+            vram = int(percentile([r.peak_vram for r in successes], 0.95))
+            host = int(percentile([r.peak_host for r in successes], 0.95))
+            if censored:
+                vram = max(vram, max(r.demand_vram for r in censored))
+                host = max(host, max(r.demand_host for r in censored))
+            return vram, host, kind, 0.8
+        if censored:
+            vram = int(max(r.demand_vram for r in censored) * self.config.safety_factor)
+            host = int(max(r.demand_host for r in censored) * self.config.safety_factor)
+            return vram, host, kind, 0.35
+        # Only non-OOM failures: use their observed peaks, conservatively.
+        vram = int(max((r.peak_vram for r in records), default=0) * self.config.safety_factor)
+        host = int(max((r.peak_host for r in records), default=0) * self.config.safety_factor)
+        return vram, host, kind, 0.25
+
+    # ------------------------------------------------------------------
+    def record(self, result: TaskResult, spec: TaskSpec, estimate_used: ResourceEstimate) -> None:
+        summary = result.resource_summary or self._read_summary(result)
+        if summary is None:
+            # No monitor summary (very short task / monitor failure): fall
+            # back to the estimate instead of recording a misleading zero.
+            peak_host = int(estimate_used.demand.host_mem_bytes)
+            peak_vram = int(estimate_used.demand.vram_bytes)
+        else:
+            peak_host = self._stat_peak(summary, "host_rss_bytes")
+            peak_vram = self._stat_peak(summary, "vram_bytes")
+        censored = result.error_type in {"vram_oom", "host_oom_guard"}
+        demand_vram = peak_vram
+        demand_host = peak_host
+        if censored:
+            demand_vram = max(demand_vram, int(estimate_used.demand.vram_bytes))
+            demand_host = max(demand_host, int(estimate_used.demand.host_mem_bytes))
+        record = HistoryRecord(
+            task_id=result.task_id,
+            family=spec.family,
+            config_hash=self.config_hash(spec.config),
+            config=dict(spec.config),
+            status=result.status.value,
+            error_type=result.error_type,
+            demand_vram=int(demand_vram),
+            demand_host=int(demand_host),
+            peak_vram=int(peak_vram),
+            peak_host=int(peak_host),
+            duration_s=result.duration_s,
+            censored=bool(censored),
+        )
+        self.store.add(record)
+
+    @staticmethod
+    def _stat_peak(summary: dict[str, Any] | None, key: str) -> int:
+        if not summary:
+            return 0
+        item = summary.get(key)
+        if isinstance(item, dict):
+            try:
+                return int(item.get("peak", 0) or 0)
+            except (TypeError, ValueError):
+                return 0
+        try:
+            return int(item or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _read_summary(result: TaskResult) -> dict[str, Any] | None:
+        if result.workdir is None:
+            return None
+        return read_json(Path(result.workdir) / "resource_monitor" / "summary.json", None)

@@ -1,0 +1,117 @@
+# 运行与运维
+
+> 读者：实验操作者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：命令、状态文件、面板、停止方式变化
+
+## 1. 一次实验的正常流程
+
+1. 准备配置：复制 `examples/config.example.yaml`，设置 `experiment_root`、`source`、`target_trials`、`cold_start`、`host_mem`。
+2. 启动前检查：磁盘空间、host 可用内存、`nvidia-smi`/设备可见性、端口占用。
+3. 启动核心：
+   ```bash
+   python -m orchestrator.run --config <CONFIG_PATH>
+   # 或 core + 两个面板
+   python -m orchestrator.launch --config <CONFIG_PATH>
+   ```
+4. 观察状态（见下）。
+5. 正常结束或手动停止。
+
+## 2. 看状态
+
+### 2.1 调度状态
+
+`<EXPERIMENT_ROOT>/orchestrator/state.json` 按配置 `state_write_interval_s` 原子更新（默认 2 秒）：
+
+```bash
+python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
+```
+
+重点字段：
+
+- `mode`：`cold_start` / `running` / `stopping` / `done`
+- `counts`：`asked / queued / running / completed / failed / skipped / cancelled`
+- `queue` / `running`：任务、trial、设备、估计资源
+- `system`：host 总量/可用、每卡 used/total/external/free
+- `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
+- `cold_start`：是否阶段 A、剩余预算
+- `stop_asking`：是否已停止生成新 trial
+
+### 2.2 资源数据
+
+- 单任务原始采样：`<EXPERIMENT_ROOT>/tasks/<task_id>/resource_monitor/samples.jsonl`
+- 单任务汇总：同目录 `summary.json`
+- 单任务元数据/状态：`meta.json`
+- 整机时间线：`<EXPERIMENT_ROOT>/resource_monitor/system.jsonl`
+- 任务索引：`<EXPERIMENT_ROOT>/resource_monitor/index.jsonl`
+- 准入决策：`<EXPERIMENT_ROOT>/orchestrator/decisions.jsonl`
+
+### 2.3 日志
+
+- 核心：`<EXPERIMENT_ROOT>/logs/core.log`
+- 资源面板：`<EXPERIMENT_ROOT>/logs/resource_panel.log`
+- HPO 面板：`<EXPERIMENT_ROOT>/logs/hpo_panel.log`
+- 单个任务：`<EXPERIMENT_ROOT>/tasks/<task_id>/logs/stdout.log`、`stderr.log`
+
+### 2.4 面板
+
+- 资源面板：`http://<HOST>:<PORT>/`，默认示例 8010；总览、设备、队列、运行中、历史曲线、任务表。
+- HPO 面板：`http://<HOST>:<PORT>/`，默认示例 8011；Optuna 官方 Dashboard，读同一个 SQLite。
+- 前端资源面板每 2 秒轮询；面板可随时关闭/重启，重开指向同一实验根目录仍可看历史。
+- 研发局域网、无鉴权；不要直接暴露到公网。
+
+## 3. 健康检查
+
+建议每次查看：
+
+- `mode` 是否在推进；`counts.running`/`queued` 是否合理；
+- `watchdog.below_hard` 是否持续大于 0；
+- `system.host_available_bytes` 是否低于 `watchdog.reserve_bytes`；
+- 每卡 `free_vram_bytes` 是否长期为 0；
+- `index.jsonl` 最近任务的 `status` 是否大量 `failed` / `vram_oom` / `host_oom_guard` / `timeout`；
+- 资源面板 `/api/overview` 是否 200（Windows 代理环境用 `curl --noproxy "*"`）。
+
+## 4. 停止
+
+### 4.1 正常停止
+
+- 前台运行：`Ctrl+C`。
+- 如果由 launcher 启动：launcher 的 `Ctrl+C` 会先停面板，再通过 `<EXPERIMENT_ROOT>/orchestrator/stop` 让 core 优雅退出；core 自己的信号处理也会停。
+- 也可以手动创建停止文件：
+  ```bash
+  touch <EXPERIMENT_ROOT>/orchestrator/stop
+  ```
+- 停止时：队列取消、运行中任务终止并标记 `cancelled`；`state.json` 最终 `mode=done`。
+
+### 4.2 强制停止
+
+如果 core 卡住：先看 `logs/core.log`，再终止进程树（Windows 用任务管理器/`taskkill /T`，Linux 用进程组）。**先确认没有别的实验共用同一 study/DB**。
+
+### 4.3 停止后会发生什么
+
+- 队列**不持久化**；重启 core 不会恢复未完成任务。
+- Optuna storage 里可能残留 `RUNNING` trial（进程被强杀时）；当前没有自动对账。
+- 面板关闭不影响实验；实验结束后可单独启动面板看历史。
+
+## 5. 重启
+
+- **面板**：直接重启，只读文件/SQLite，历史仍在。
+- **core**：会创建新的内存队列；study 仍是同一个（`load_if_exists`），但未完成任务不会自动续跑。不要同时跑两个 dispatcher 写同一个 SQLite study。
+- 如果只是看历史：只启动资源面板或 `optuna-dashboard`，不要启动 core。
+
+## 6. 实验结束检查
+
+- `state.json` 的 `mode=done`；
+- `counts` 与 `index.jsonl` 行数对得上；
+- `index.jsonl` 中失败原因是否可接受；
+- 面板历史是否完整；
+- 需要保留的 `runs/<experiment>` 归档；不需要的清理。
+
+## 7. 不要做
+
+- 不要手改 `state.json`、`index.jsonl`、Optuna SQLite；
+- 不要在 core 运行时删除 `runs/` 或 `.db`；
+- 不要在同一 study/DB 上启动多个 core；
+- 不要把无鉴权面板暴露到公网；
+- 不要杀掉不属于本次实验的进程；
+- 不要假设 `result.json` 会实时刷新——它是任务结束写一次。
+
+故障处理见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)。

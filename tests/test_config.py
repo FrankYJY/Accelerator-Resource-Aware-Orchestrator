@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from orchestrator.config import (
+    HostMemConfig,
+    OrchestratorConfig,
+    SourceConfig,
+    StudyConfig,
+    load_config,
+)
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def test_yaml_example_loads_and_validates() -> None:
+    cfg = load_config(REPO / "examples" / "config.example.yaml")
+    assert cfg.source.kind == "optuna"
+    assert cfg.source.config_format == "json"
+    assert cfg.cold_start.per_device == 1
+    assert cfg.dashboard.resource_port == 8010
+    assert cfg.dashboard.hpo_port == 8011
+    assert cfg.study.storage.startswith("sqlite:///")
+    assert "runs" in cfg.experiment_root.as_posix()
+
+
+def test_invalid_count_mode(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(experiment_root=tmp_path, count_mode="bad")
+    with pytest.raises(ValueError, match="count_mode"):
+        cfg.validate()
+
+
+def test_invalid_config_format(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        source=SourceConfig(module="examples.fake_search", config_format="toml"),
+    )
+    with pytest.raises(ValueError, match="config_format"):
+        cfg.validate()
+
+
+def test_invalid_reserve_ratio(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        host_mem=HostMemConfig(reserve_ratio=1.5),
+    )
+    with pytest.raises(ValueError, match="reserve_ratio"):
+        cfg.validate()
+
+
+def test_invalid_direction(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        study=StudyConfig(direction="maximise"),
+    )
+    with pytest.raises(ValueError, match="direction"):
+        cfg.validate()

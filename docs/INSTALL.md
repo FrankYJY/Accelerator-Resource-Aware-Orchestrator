@@ -1,0 +1,129 @@
+# 安装与验证
+
+> 读者：部署者 / 管理员 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：依赖、安装方式、入口命令变化
+> 本仓库不发布到 PyPI；`pip install -e .` 只是本地安装选项之一。
+
+## 1. 前置条件
+
+- Python 3.10+
+- Windows：Git Bash + conda（推荐）；Linux：容器即可
+- 可选：NVIDIA 驱动 + `nvidia-ml-py`（GPU 监控）
+- 可选：`optuna-dashboard`（HPO 面板）
+- 昇腾：当前只有 `ASCEND_RT_VISIBLE_DEVICES` 接口，未实现 DCMI/npu-smi 监控
+
+## 2. 安装方式（三选一）
+
+### 2.1 直接在仓库根目录运行（最轻，推荐内部使用）
+
+```bash
+cd <REPO_ROOT>
+python -m pip install -r requirements.txt
+python -m orchestrator.run --config <CONFIG_PATH>
+```
+
+`python -m` 从 `<REPO_ROOT>` 运行时，仓库根目录在 `sys.path` 里，不需要安装本包。
+
+### 2.2 本地 editable 安装
+
+```bash
+cd <REPO_ROOT>
+python -m pip install -e .
+# 之后可用：
+orchestrator --config <CONFIG_PATH>
+orchestrator-launch --config <CONFIG_PATH>
+orchestrator-panel --root <EXPERIMENT_ROOT> --port <PORT>
+```
+
+这只把本地源码链接进环境，不涉及 PyPI。
+
+### 2.3 外部适配模块
+
+`source.module` 必须在**核心进程**里可 import。三种方式：
+
+- `source.sys_path: ["../your_project"]`（推荐，相对配置文件）；
+- `PYTHONPATH=/path/to/your_project`；
+- `pip install -e /path/to/your_project`。
+
+详见 [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md)。
+
+## 3. 配置
+
+```bash
+cp examples/config.example.yaml <CONFIG_PATH>
+```
+
+至少修改：
+
+- `experiment_root`：实验输出根目录（任务、监控、SQLite、日志）；
+- `study.storage` / `study.name` / `study.direction`；
+- `source.module` / `suggest` / `build_task` / `family` / `config_format` / `sys_path`；
+- `target_trials` / `count_mode` / `max_asked`；
+- `cold_start.per_device`；
+- `host_mem`（按机器校准）；
+- `dashboard`（端口、是否启用）。
+
+字段枚举/范围见 `examples/config.example.yaml` 注释；`orchestrator.config.validate()` 会拒绝明显非法值。
+
+## 4. 验证
+
+```bash
+# 1) 单元/集成测试
+python -m pytest -q
+# 期望：21 passed（以当前代码为准）
+
+# 2) 语法编译
+python -m compileall -q orchestrator examples
+
+# 3) fake 示例（Optuna + Runner + Monitor）
+python -m orchestrator.run --config examples/config.example.yaml
+# 期望：<REPO_ROOT>/runs/demo/ 下出现 state.json、index.jsonl、system.jsonl
+# state.json 的 mode 最终为 done
+
+# 4) 面板（可选）
+python -m orchestrator.launch --config examples/config.example.yaml
+# 资源面板：http://<HOST>:<PORT>/api/overview
+# HPO 面板：optuna-dashboard 读取同一个 SQLite
+```
+
+Windows 下如果本机有 HTTP 代理，`curl` 访问 127.0.0.1 需要 `--noproxy "*"`。
+
+**未验证项**（见 [VERIFICATION.md](./VERIFICATION.md)）：
+
+- NVIDIA 实卡 NVML 路径（本机无 GPU）；
+- 昇腾 DCMI/npu-smi；
+- cgroup / Job Object；
+- 多机、多卡任务、环节级编排；
+- Launcher `--detach`。
+
+## 5. 移动安装
+
+- 本仓库没有全局服务/系统服务；移动目录后，改：
+  - `experiment_root`；
+  - `source.sys_path`（如用相对路径）；
+  - 启动命令中的 `<REPO_ROOT>` / `<CONFIG_PATH>`；
+- 任务命令里尽量使用绝对路径；相对路径相对 `TaskSpec.cwd` / `workdir`。
+- 面板是只读消费者，移动后重新指向新的实验根目录即可。
+
+## 6. 升级
+
+```bash
+git pull
+python -m pip install -r requirements.txt
+python -m pytest -q
+python -m orchestrator.run --config examples/config.example.yaml   # 冒烟
+```
+
+配置 schema 变化时，按 `examples/config.example.yaml` 对照更新；`validate()` 会给出字段错误。
+
+## 7. 卸载 / 清理
+
+```bash
+python -m pip uninstall accelerator-resource-aware-orchestrator   # 如果做过 editable 安装
+rm -rf <EXPERIMENT_ROOT>                                          # 确认没有需要的实验数据
+```
+
+`runs/`、`*.db`、`*.db-wal`、`*.db-shm` 已在 `.gitignore` 中；不要把它们提交。
+
+## 8. 限制
+
+单卡任务、单 dispatcher、单机；没有每任务 conda 隔离、自动重试、重启队列恢复、多目标配置。完整列表见 [design_detailed.md](./design_detailed.md) §15 和 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)。

@@ -1,0 +1,138 @@
+# 资源感知编排器示例配置
+# 文档：docs/design.md、docs/design_detailed.md
+# 运行：python -m orchestrator.launch --config examples/config.example.yaml
+#
+# 说明：
+# - 相对路径按本配置文件所在目录解析；也可以写成绝对路径。
+# - 枚举字段在注释里列出了全部可选值。
+# - 数值范围是配置契约；orchestrator.config.validate() 会检查大部分枚举/范围。
+
+# 实验根目录：任务、监控、SQLite、日志、state.json 都在它下面。
+experiment_root: ../runs/demo
+
+study:
+  # SQLAlchemy storage URL。当前只测试 sqlite:///；相对的 sqlite 路径会解析到 experiment_root 下。
+  storage: sqlite:///optuna.db
+  # study 名称；同一个 storage 下唯一。
+  name: demo
+  # 枚举：maximize | minimize（当前单目标；多目标尚未支持）。
+  direction: maximize
+  # TPE 的随机 startup trial 数；null = 使用 Optuna 默认。
+  # 冷启动希望全随机时，建议 >= cold_start.per_device × 设备数。
+  sampler_startup_trials: 6
+
+source:
+  # 枚举：optuna（当前 CLI 只支持 optuna；fake 仅测试用）。
+  kind: optuna
+  # 点号模块名，不是文件路径；由核心进程 importlib.import_module() 导入。
+  # 例：examples.fake_search 对应 examples/fake_search.py。
+  # 写成 /abs/orch_adapter.py 或 ./orch_adapter.py 不会生效。
+  module: examples.fake_search
+  # 模块内函数名：suggest(trial) -> dict。
+  suggest: suggest
+  # 模块内函数名：build_task(*, trial_number, params, task_id, workdir, config_path) -> TaskSpec。
+  build_task: build_task
+  # 流水线族标签；当前单族，可任意命名。
+  family: fake
+  # 枚举：json | yaml；适配器在 build_task 前写 config.{json|yaml}。
+  config_format: json
+  # 可选：把适配模块的父目录加入核心进程 sys.path；目录必须存在。
+  # 绝对路径，或相对本配置文件；module 仍写点号模块名。
+  # 单文件 /data/proj/orch_adapter.py -> module: orch_adapter, sys_path: ["/data/proj"]
+  # 包     /data/proj/my_pkg/adapter.py -> module: my_pkg.adapter, sys_path: ["/data/proj"]
+  # 例：
+  # sys_path:
+  #   - ../your_project          # 相对本配置文件
+  #   - /abs/path/to/project
+  sys_path: []
+
+cold_start:
+  # 是否启用冷启动阶段 A。
+  enabled: true
+  # K：每张卡串行尝试的冷启动任务数（成功/失败都算）。
+  # 取值：>= 0；0 等价于关闭。生产建议 3；示例用 1 让 demo 更快。
+  per_device: 1
+
+host_mem:
+  # 空闲余量下限（free floor），不是单任务内存上限。
+  # reserve = max(reserve_gib GiB, reserve_ratio × 总内存)。
+  # 取值：reserve_gib >= 0；reserve_ratio ∈ [0, 1]。
+  # 例：64 GiB → max(5, 3.2) = 5 GiB；512 GiB → max(5, 25.6) = 25.6 GiB。
+  reserve_gib: 5.0
+  reserve_ratio: 0.05
+  # 硬阈值 = reserve × hard_ratio；取值 (0, 1]；默认 0.5。
+  hard_ratio: 0.5
+  # 连续多少次采样低于硬阈值才杀任务；取值 >= 1。
+  samples_below_hard: 3
+
+monitor:
+  # 采样间隔（秒）；取值 > 0。
+  interval_s: 0.5
+  # 每多少次采样 flush 一次；取值 >= 1。
+  flush_every_samples: 2
+  # 是否启用 NVML；无 GPU 或未安装 pynvml 时可设 false。
+  enable_gpu: true
+
+runner:
+  # 任务结果文件名。实际路径 = TaskSpec.result_path，或 <workdir>/<result_filename>。
+  result_filename: result.json
+  # 默认任务超时（秒）；取值 > 0 或 null；null = 不超时（不推荐）。
+  default_timeout_s: 120.0
+  # 终止进程树前的宽限时间（秒）；取值 > 0。
+  term_grace_s: 5.0
+
+predictor:
+  # 没有历史时的默认 host 内存估计（MiB）；取值 >= 0。
+  default_host_mib: 512.0
+  # 没有历史时的默认显存估计（MiB）；取值 >= 0。
+  default_vram_mib: 512.0
+  # 族级估计的安全系数；取值 >= 1.0；建议 1.1~1.3。
+  safety_factor: 1.15
+
+# 目标实验数；null = 一直跑到 Ctrl+C / source 结束（不推荐无上限）。
+# 取值：>= 1 或 null。
+target_trials: 6
+# 枚举：completed_running | asked。
+# completed_running：completed + 实际运行中 >= target 时停止提问；跳过不计，允许略超/略少。
+# asked：已提问数 >= target 时停止；跳过/失败也占预算。
+count_mode: completed_running
+# 安全阀：最大提问数；null = 不限制；取值 >= 1 或 null。
+max_asked: null
+# 队列最多提前生成多少个任务；取值 >= 1。
+max_pending: 2
+# state.json 写入间隔（秒）；取值 > 0。
+state_write_interval_s: 1.0
+
+# 设备列表；null = 自动探测（NVML / CPU）。
+# 每项字段：
+#   device_id: str（CUDA 建议用 NVML UUID；CPU 用 "cpu"）
+#   index: int >= 0
+#   name: str
+#   total_vram_bytes: int >= 0
+#   used_vram_bytes: int >= 0
+#   kind: 枚举 cuda | npu | cpu
+#   env_var: str（cuda 默认 CUDA_VISIBLE_DEVICES；npu 默认 ASCEND_RT_VISIBLE_DEVICES）
+# 示例：
+# devices:
+#   - device_id: "GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+#     index: 0
+#     name: "NVIDIA A100"
+#     total_vram_bytes: 42949672960
+#     used_vram_bytes: 0
+#     kind: cuda
+#     env_var: CUDA_VISIBLE_DEVICES
+devices: null
+
+dashboard:
+  # 是否启动可视化面板（launcher 读取）。
+  enabled: true
+  # 资源面板绑定地址；局域网访问用 0.0.0.0。
+  resource_host: 0.0.0.0
+  # 资源面板端口；取值 1..65535。
+  resource_port: 8010
+  # HPO 面板绑定地址。
+  hpo_host: 0.0.0.0
+  # HPO 面板端口；取值 1..65535。
+  hpo_port: 8011
+  # 资源面板前端轮询间隔（秒）；取值 > 0。
+  interval_s: 2.0

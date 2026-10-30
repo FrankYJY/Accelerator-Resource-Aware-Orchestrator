@@ -1,0 +1,197 @@
+# 设计草案 v0.1
+
+> 读者：维护者 ｜ 状态：P0 核心已实现（`orchestrator/`） ｜ Owner: 项目维护者 ｜ 更新触发：设计、行为或默认值变化
+> 需求见 [demand.md](./demand.md)，详细说明见 [design_detailed.md](./design_detailed.md)，验证见 [VERIFICATION.md](./VERIFICATION.md)。
+> 本文记录已确认的决策、当前建议和待定项；未确认的用「待定」标注。
+
+## 1. 已确认的约束
+
+- 环境：Windows（NVIDIA，Git Bash + conda）/ Linux 容器（NVIDIA、昇腾）；Windows 不做昇腾。
+- 任务：一个任务占一张卡；允许一张卡同时跑多个任务。
+- 入口：直接调用 sh / python 命令，不强制 Python 包装；任务一律以子进程执行，不做进程内函数调用。
+- 调度不预测任务时长；时长只记录用于统计。
+- 生成器与执行/资源管理解耦；执行侧不修改任务参数（放置/延迟不算修改）。
+- HPO 先用 Optuna，接口可替换。
+- 冷启动必须存在；冷启动期间所有生成的 trial 都运行。
+- 数据库先用 SQLite；监控数据不写入 Optuna 库。
+- 设备可见性环境变量由 Runner 设置一次，任务内部不再修改。
+- 失败不污染 Optuna 目标；先只记录，后续再决定是否反馈给生成器。
+- 当前只有一个流水线族：同一入口/工作流、仅超参数不同的一组任务（单 study = 单超参空间）。`family` 仍作为元数据保留，为未来多族留口子。
+
+## 2. 分层与职责
+
+```
+TaskSource (Optuna adapter)
+   │ ask/tell
+   ▼
+Dispatcher ──► Predictor
+   │ spawn
+   ▼
+Runner ──► task (sh/python pipeline)
+   │
+Monitor
+```
+
+- TaskSource：`ask() -> TaskSpec`，`tell(task_id, TaskResult)`；Optuna 适配器。
+- Dispatcher：FIFO 队列、准入、放置、目标计数、trial 状态；单进程。
+- Predictor：资源需求分位数 + 可行性 + 置信度；消费监控历史。
+- Runner：子进程生命周期、env、进程树、超时、host 内存看门狗、结果收集。
+- Monitor：进程树采样 + 整机采样；输出到文件。
+- 每层返回结构化结果，供调用者做流程控制。
+
+## 3. 调度
+
+### 3.1 FIFO + 队首预留不变量
+
+- 队列按任务生成顺序，队首 H 有预留权。
+- `available(C) = 卡容量 - 外部占用 - 已承诺给新任务的量`。
+- H 到达：
+  - `d_H ≤ 当前空闲` → 立即放置（可与其他任务共存）。
+  - 否则等待；要求至少一张卡满足 `available(C) ≥ d_H`。
+- 后续任务 T 回填前做模拟放置；只有放置后不变量仍成立才允许。
+- host 内存是全局资源，同样进入不变量。
+- `d_H > 单卡容量` 或 `d_H > host 容量` → `never_fits`，跳过。
+- 不绑定具体卡；每次任务完成/新任务到达重新检查。
+
+### 3.2 冷启动
+
+- 阶段 A：所有生成的 trial 都运行；每卡同时 1 个任务；K 默认 3，可配置。
+- K = 每张卡在冷启动期间**串行尝试**的任务数（成功/失败都算），不是并发数；总冷启动任务数 = K × 卡数（当前单族）。
+- 设备间并行；单卡上一个跑完再跑下一个。建议用全局队列按空闲卡取任务（K 为平均值）；若要严格每卡 K 个，用每卡队列。
+- 若希望冷启动全部是随机采样，Optuna 的 `n_startup_trials` 应不小于 K × 卡数，或阶段 A 改用 RandomSampler。
+- 由 Optuna 的 startup/随机阶段产任务；冷启动纯随机，不显式加入极值配置。
+- K=3 时总样本约 3 × 卡数；对宽搜索空间的极端大占用覆盖有限，阶段 B 用保守上界，并靠在线失败样本学习。
+- 记录失败：`vram_oom`、`host_oom_guard`、`timeout`、`nonzero_exit`、`invalid_config`。
+- host 内存看门狗在冷启动期间仍然生效（唯一例外）。
+- 阶段 B：预测准入。
+- 当前单族，K 按卡计即可；未来多族时再讨论按族覆盖。
+
+## 4. 监控
+
+### 4.1 数据布局
+
+每个任务输出目录：
+
+```
+<task_output>/resource_monitor/
+    meta.json        # task_id, trial_id, config hash, device uuid, start/end, status, error_type
+    samples.jsonl    # 原始采样
+    summary.json     # 每资源 peak/mean/p95/p99
+```
+
+实验根目录：
+
+```
+<experiment_root>/resource_monitor/
+    system.jsonl     # 整机：CPU、内存可用、每卡 total/used/util、外部占用
+    index.jsonl      # 每任务一行汇总/索引（由 dispatcher 写）
+```
+
+### 4.2 采集与汇总
+
+- 一个 Monitor 模块，两种用法：
+  - Runner 内的 TaskMonitor：采自己的进程树，写任务目录。
+  - Dispatcher 内的 SystemMonitor：采整机 + 外部占用，写 system.jsonl。
+- 不另起第二套全局 per-task monitor；全局只需要 system 流 + index。
+- 汇总 = index（一任务一行）+ 每任务 summary；原始数据留在任务目录。
+- 原始数据用 JSONL，追加写、批量 flush；任务被 kill 时最多丢最后几秒。
+- 采样 1s 级；长任务事后可降采样。
+- 监控数据不写入 Optuna SQLite。
+- 备注：RSS 求和会重复计算共享页，作为近似；后续 cgroup 更准。
+
+### 4.3 host 内存看门狗
+
+- 两层：
+  - 准入保留：`available_host - 预测峰值 ≥ reserve`。
+  - 运行期：每 1s 检查 available；低于软阈值停止新任务；低于硬阈值杀一个大占用任务并标记 `host_oom_guard`。
+- `reserve` 是**空闲余量**（free floor），不是单任务最大占用。
+- 默认 `reserve = max(5 GiB, 5% × 总内存)`：两个下限**同时满足**，取较大者；不是 min，也不是二选一。
+  - 64 GiB → max(5, 3.2) = 5 GiB；128 GiB → max(5, 6.4) = 6.4 GiB；512 GiB → max(5, 25.6) = 25.6 GiB。
+- 软阈值 = reserve；硬阈值 = reserve / 2；连续多次低于硬阈值再杀，避免抖动误杀。
+  - 64 GiB → 软 5 / 硬 2.5 GiB；128 GiB → 软 6.4 / 硬 3.2 GiB；512 GiB → 软 25.6 / 硬 12.8 GiB。
+- 实现时变量名/注释写明：`host_mem_reserve` 是空闲余量，不是单任务内存上限。示例：
+
+  ```python
+  def host_mem_reserve(total_bytes: int) -> int:
+      """空闲余量下限（free floor），不是单任务内存上限。
+
+      reserve = max(5 GiB, 5% * total)：两个下限同时满足，取较大者。
+      64 GiB -> 5 GiB; 128 GiB -> 6.4 GiB; 512 GiB -> 25.6 GiB.
+      """
+      return max(5 * GiB, int(total_bytes * 0.05))
+  ```
+- 目的：避免宿主 OOM killer/系统卡死；显存 OOM 不在此列（只死单个流水线）。
+- 后续可选：Linux cgroup / Windows Job Object 做硬隔离。
+
+## 5. 失败与目标计数
+
+### 5.1 失败处理
+
+- 记录失败原因与资源轨迹；预测器把失败作为删失数据（需求 ≥ 实际）。
+- 不回灌 Optuna 目标，不污染目标值；通过 `max_asked` 防止无限提案。
+- 是否回灌可行性信号：待定，后续可选。
+
+### 5.2 目标计数与已知简化
+
+- Dispatcher 自己维护 `queued/running/done/skipped`，不直接用 Optuna 的 RUNNING。
+- 模式：
+  - `completed_running`：completed + 实际 running ≥ N 停止；跳过不计；允许略超。
+  - `asked`：asked ≥ N 停止；跳过/失败占预算。
+- 已知简化：最终完成数可能略少于目标（停止时在飞、跳过、失败）；不做补偿重试；先记录，后续处理。
+- 队列有界（`max_pending`），避免大量 RUNNING 空挂。
+- 重启时从 storage + 持久化队列对账，清理孤儿 RUNNING。
+
+## 6. Runner 契约
+
+- TaskSpec：`command`（argv，直接 sh 或 python，两者都是子进程）、`workdir`（输出/监控目录）、`cwd`（执行目录，省略时用 workdir）、`env`、`result_path`、`timeout`。
+  - sh: `["bash", "pipeline.sh", "--config", ...]`
+  - python: `["python", "-m", "my_pipeline", "--config", ...]`
+- 设备可见性 env 只设一次：`CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES`。
+- 少量关键参数通过 CLI 或 env 传入：config、workdir、result、task_id。
+- 结果：任务写 `result.json`（路径可由 `ORCH_RESULT_PATH` 给出）；退出码 0 + 结果文件 = 成功；非 0 = 失败；缺失 = 失败。
+- Runner 负责进程树清理、超时、host 内存看门狗。
+- 不额外包装任务逻辑。
+
+## 7. 数据库
+
+- Optuna：SQLite + WAL + `busy_timeout`；单 dispatcher 单写者。
+- 规模大/多 dispatcher：PostgreSQL。
+- 监控：文件（JSONL/JSON），不占 Optuna 库。
+
+## 8. 可视化与运行状态（可选）
+
+- 可视化是**可选组件**，与核心调度/监控解耦，分开启动：
+  - 核心：dispatcher + monitor + runner，独立常驻，不依赖任何面板；
+  - 资源面板：自定义，只读文件，独立进程；
+  - HPO 面板：官方 `optuna-dashboard`，独立进程。
+- 资源面板：
+  - 建议 FastAPI + 静态页 + Chart.js/Plotly；前端每 2s 轮询（可配置），自动刷新，不需要手动点；
+  - 显示主机/每卡/任务/队列/看门狗/告警；历史页按需加载；
+  - 数据源：`resource_monitor/index.jsonl`、`system.jsonl`、每任务 `summary.json`/`samples.jsonl`；`orchestrator/state.json`（dispatcher 每几秒原子写：队列、运行中、计数、看门狗状态）、`decisions.jsonl`；
+  - 自定义代码放在 `orchestrator/dashboard/resource/` 子包，启动入口独立。
+- HPO 面板：`optuna-dashboard` 读同一个 Optuna SQLite，支持 RUNNING trial 的近实时刷新；不自研；可只保留启动脚本/配置。
+- 生命周期：面板是只读消费者，可随时关闭/重启；实验结束后仍可指向历史实验根目录查看；不启动面板不影响实验和数据采集。
+- 启动：核心一条命令（runner 子进程由核心自动起）；两个面板各自一条命令、可选启动；可另加 `scripts/start_panels.sh` / `stop_panels.sh` 便捷脚本，但保持可独立启动。
+  - `python -m orchestrator.run --config <exp.yaml>`
+  - `python -m orchestrator.dashboard.resource --root <experiment_root> --host 0.0.0.0 --port <port>`
+  - `optuna-dashboard sqlite:///<db_path> --host 0.0.0.0 --port <port>`
+### 8.1 一键启动器（launcher）
+
+- 入口：`python -m orchestrator.launch --config <exp.yaml>`；也可用 `scripts/start_all.sh` 包装。
+- 顺序：core → 等就绪（`state.json` / Optuna DB）→ 资源面板 → HPO 面板。
+- 前台 supervisor：Ctrl+C 先停两个只读面板，再让 core 优雅退出；core 自己退出则自动停面板。
+- 面板启动失败（端口占用、`optuna-dashboard` 未安装）只告警，不影响 core。
+- 拆分：`--no-panels` 只跑 core；`--only-panels` 只起面板；单服务命令仍可独立使用。
+- 日志：`<experiment_root>/logs/{core,resource_panel,hpo_panel}.log`。
+- `--detach` + PID 文件 + `stop` 子命令作为后续可选；P0 用前台 supervisor。
+- launcher 只是父进程/监督者，不进入核心链路，不改变服务解耦。
+- Optuna Dashboard 注意：排队中的 trial 也显示 RUNNING；用 `trial.set_user_attr("queue_state", ...)` 标注，或接受该差异。
+- 部署：端口可配置，绑定 `0.0.0.0`，研发局域网内其他机器可访问；不做反代/鉴权。
+- SQLite 开 WAL，避免 dashboard 读被 dispatcher 写阻塞。
+
+## 9. 待定
+
+- 看门狗阈值需在目标机器上校准。
+- 失败任务是否自动重试一次（单独占卡）。
+- 采样间隔、原始数据保留/降采样策略。
+- SystemMonitor 放 dispatcher 线程还是独立进程。

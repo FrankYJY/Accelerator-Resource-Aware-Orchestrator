@@ -1,0 +1,233 @@
+# 第三方接入指南
+
+> 读者：外部任务/流水线接入者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：TaskSpec/配置/结果契约变化
+> 面向“任务实现和流水线与我们不同”的使用者。
+> 目标：说清楚需要了解什么、要提供什么、怎么放置和调用，以及当前这套系统对调用者的限制。
+> 相关：[INSTALL.md](./INSTALL.md)、[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)、[VERIFICATION.md](./VERIFICATION.md)。
+
+## 1. 这套系统负责什么、不负责什么
+
+负责：
+
+- 用 Optuna 生成 trial（`suggest`）；
+- 把 trial 变成一个可执行任务（`build_task`）；
+- FIFO 排队、准入、放置到单张卡；
+- 以子进程运行任务，设置一次设备可见性；
+- 采集进程树 / 整机资源；
+- 根据历史预测资源、决定是否放得下；
+- 把任务的 objective/status 写回 Optuna；
+- 可选资源面板 / Optuna Dashboard。
+
+不负责：
+
+- 你的模型、数据、训练代码、sh 流水线内部逻辑；
+- 安装你的 Python/conda 环境；
+- 多机、多卡任务、环节级拆分、抢占；
+- 每个任务独立的 cgroup / Job Object 硬隔离；
+- 复杂的认证 / 反向代理；
+- 自动重试失败任务；
+- Dispatcher 重启后的队列恢复（当前是内存队列）。
+
+## 2. 调用者必须提供什么
+
+### 2.1 一个可 import 的适配模块
+
+在编排器配置里：
+
+```yaml
+source:
+  module: your_project.orch_adapter   # 点号模块名，不是文件路径
+  suggest: suggest
+  build_task: build_task
+  family: your-pipeline
+  config_format: yaml                 # 你的流水线读 yaml 就改成 yaml
+  # 可选：把适配模块的父目录加入核心进程 sys.path。
+  # 绝对路径，或相对本配置文件；module 仍写点号模块名。
+  sys_path:
+    - ../your_project
+```
+
+`source.module` 本身不支持绝对路径/相对文件路径；它是 `importlib.import_module()` 的模块名。要让它可 import，三选一：
+
+- `source.sys_path` 加目录（推荐，配置里就能表达）；
+- `PYTHONPATH` 包含目录；
+- `pip install -e /path/to/your_project` 或私有包安装。
+
+`source.sys_path` 的相对路径按**配置文件所在目录**解析；`PYTHONPATH` 的相对路径按**进程 cwd** 解析。
+
+常用映射：
+
+| 适配文件 | `source.module` | `source.sys_path` |
+|---|---|---|
+| `/data/proj/orch_adapter.py` | `orch_adapter` | `["/data/proj"]` |
+| `/data/proj/my_pkg/adapter.py` | `my_pkg.adapter` | `["/data/proj"]` |
+| 仓库内 `examples/fake_search.py` | `examples.fake_search` | `[]`（仓库根在 sys.path） |
+
+只有**核心进程**会 import 这个模块，任务子进程不会。`orchestrator.launch` 的 cwd 是仓库根目录，所以外部适配模块优先用 `source.sys_path`，不要依赖相对 `PYTHONPATH`。
+
+模块里提供两个函数：
+
+```python
+def suggest(trial) -> dict:
+    # 你的搜索空间；返回的 dict 就是 trial 参数
+    ...
+
+def build_task(*, trial_number, params, task_id, workdir, config_path):
+    # 返回 TaskSpec；这里只构造"怎么跑"，不跑任务
+    ...
+```
+
+### 2.2 `TaskSpec` 的字段
+
+| 字段 | 谁消费 | 说明 |
+|---|---|---|
+| `command: list[str]` | Runner | 直接 argv，`bash`/`python` 都行，不包 wrapper |
+| `workdir: Path` | Runner/Monitor | 任务输出、监控、`result.json` 的目录 |
+| `cwd: Path \| None` | Runner | 子进程实际运行目录；省略时用 `workdir`；相对值按 `workdir` 解析 |
+| `env: dict[str,str]` | Runner | 额外环境变量 |
+| `result_path: Path` | Runner | 任务写结果的路径；默认 `<workdir>/result.json` |
+| `timeout_s: float \| None` | Runner | 超时杀进程树 |
+| `config: dict` | Predictor | 参数 dict，用于历史索引/预测；建议稳定 key |
+| `family: str` | Predictor/Monitor | 流水线族标签；当前单族 |
+| `trial_id: str` | 元数据 | 由适配器补 |
+
+### 2.3 一条可执行的任务命令
+
+任务命令需要满足：
+
+1. 读取 `config_path`（JSON/YAML，由适配器写）；
+2. 所有产物写到 `workdir`；
+3. 使用 Runner 给的单卡环境变量：
+   - NVIDIA：`CUDA_VISIBLE_DEVICES=<uuid>`，任务内用 `cuda:0`；
+   - 昇腾：`ASCEND_RT_VISIBLE_DEVICES=<index>`，任务内用 `npu:0`；
+   - 不要覆盖它，也不要用物理卡号 `set_device`。
+4. 结束时写 `result.json` 到 `ORCH_RESULT_PATH`（或 `result_path`）；
+5. 正常成功退出码 0；失败非 0；
+6. 如果脚本必须先 cd 到某个目录：用 `TaskSpec.cwd`，不要在命令里硬拼 `cd`（旧写法保留作参考）。
+
+结果文件：
+
+```json
+{"status": "ok", "objectives": [0.87], "error_type": null, "error_message": null}
+```
+
+失败时：
+
+```json
+{"status": "failed", "error_type": "your_error", "error_message": "..."}
+```
+
+### 2.4 编排器配置
+
+以 `examples/config.example.yaml` 为模板，至少改：
+
+- `experiment_root`
+- `study.storage` / `study.name` / `study.direction`
+- `source.module` / `suggest` / `build_task` / `family` / `config_format`
+- `target_trials` / `count_mode` / `max_asked`
+- `cold_start.per_device`
+- `host_mem`（按机器校准）
+- `dashboard`（如需要）
+
+### 2.5 Python 环境
+
+- 编排器核心环境需要：`psutil`、`PyYAML`、`optuna`；GPU 监控需要 `nvidia-ml-py`；面板需要 `fastapi`/`uvicorn`；HPO 面板需要 `optuna-dashboard`。
+- 任务子进程可以使用**另一个** Python/conda 环境：在 `build_task` 的 `command` 里写那个环境的解释器路径，或用 `conda run -n your_env ...`。
+- 当前没有“自动激活 conda env / 每任务 venv”的功能，调用者自己解决。
+
+## 3. 怎么放置、怎么调用
+
+### 3.1 目录关系
+
+推荐：
+
+```
+your_project/
+  orch_adapter.py       # suggest + build_task
+  pipeline/...
+orchestrator/           # 本仓库/安装后的包
+```
+
+两种方式：
+
+- 把本包装进同一个环境：`pip install -e /path/to/orchestrator`；
+- 或设置 `PYTHONPATH=/path/to/your_project:/path/to/orchestrator`。
+
+`source.module` 必须能在**编排器核心进程**里 import；不是任务子进程的 sys.path。若使用 `orchestrator.launch`，它会以仓库根目录为 cwd 启动核心，因此外部适配模块要靠 `PYTHONPATH` 或安装包进入 sys.path。
+
+### 3.2 启动
+
+```bash
+pip install -r requirements.txt
+
+# 只跑核心
+python -m orchestrator.run --config /path/to/your_config.yaml
+
+# 核心 + 资源面板 + HPO 面板
+python -m orchestrator.launch --config /path/to/your_config.yaml
+
+# 只起面板
+python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
+```
+
+面板端口在配置里（示例 8010 / 8011），绑 `0.0.0.0`，研发局域网、无鉴权。
+
+### 3.3 先做最小验证
+
+1. 用一个 target=1~2 的配置；
+2. 先用 `examples.fake_search` 确认环境通；
+3. 再把 `source.module` 换成你的适配模块；
+4. 确认任务确实写了 `result.json`，Optuna 里 trial 变成 COMPLETE；
+5. 再打开冷启动 K=3、目标数、面板。
+
+## 4. Optuna 语义
+
+- 一个 study = 一个目标 + 一个参数空间 = 当前一个流水线族。
+- 适配器先 `study.ask()`，再 `suggest()`，再 `build_task()`。
+- 成功：`study.tell(trial, values=objectives)`。
+- 跳过 / 取消：`PRUNED`。
+- 失败：`FAIL`。
+- `queue_state` 会写到 trial user_attr，Dashboard 可看。
+- 失败不反馈目标值；`max_asked` 是防不可行配置死循环的安全阀。
+- 当前 `study.direction` 只支持单目标 `maximize` / `minimize`，多目标尚未配置化。
+
+## 5. 当前对调用者的限制与风险
+
+| 限制 | 影响 | 调用者应对 |
+|---|---|---|
+| 单卡任务 | 任务只能看到一张卡 | 多卡任务需要改调度器或自己在任务内例外处理（当前不建议） |
+| 没有每任务环境隔离 | 任务共享宿主机/继承核心 env | 在 `command` 里指定解释器/`conda run`，或用 `env` |
+| `build_task` 抛异常会停止生成 | 一次适配器错误会中断 study | 保证 `build_task` 健壮；后续可改成“跳过一个 trial 继续” |
+| 失败不自动重试 | 失败任务直接 FAIL | 任务内部重试，或后续加策略 |
+| 无重启队列恢复 | dispatcher 崩溃后队列/映射丢失 | 生产上用 supervisor 守护；后续实现持久化队列 |
+| 无抢占 | 大任务可能等很久 | 目前接受；可加 head 等待上限/抢占（未来） |
+| 目标数略超/略少 | `completed_running` 受在飞/失败影响 | 你已接受；可加 `asked` 模式或后续精确计数 |
+| 无 cgroup/Job Object | 资源靠准入 + 看门狗 | 生产上可加硬隔离（未来） |
+| Ascend 监控未实现 | 昇腾只有 env 接口 | 需要补 DCMI/npu-smi 采样 |
+| GPU 路径未在实卡验证 | NVML 代码未实测 | 先在目标 GPU 机器跑小规模验证 |
+| 共享宿主外部占用 | 只能近似估计 | 留足 reserve，观察系统流 |
+| 无认证 | 面板对局域网开放 | 研发网络；如外网加反代/认证 |
+| Launcher 前台 | 关终端可能带走进程 | 用 tmux/nohup；后续 `--detach` |
+| Dashboard 基础 | 无任务详情交互/复杂图表 | 当前够看运行状态；后续增强 |
+| 短任务监控可能采不到峰值 | 极短任务资源估计偏低 | 任务有最短时长，或调小采样间隔 |
+| 进程 daemon 化会逃逸 | 监控/清理丢失 | 流水线根进程要 wait 所有子进程，不要 nohup/daemon |
+
+## 6. 最小接入 checklist
+
+- [ ] 适配模块在核心 `sys.path` 里（安装或 `PYTHONPATH`）
+- [ ] `suggest(trial) -> dict`
+- [ ] `build_task(...) -> TaskSpec`
+- [ ] 任务命令读 config、写 `result.json`
+- [ ] 设备只通过 env 给，任务内用相对索引
+- [ ] 需要固定执行目录时设 `TaskSpec.cwd`
+- [ ] 任务进程树在根进程退出前结束（不要 daemon）
+- [ ] 先 target=1~2 跑通，再开冷启动/目标数/面板
+- [ ] 按机器校准 `host_mem` reserve、K、timeout
+- [ ] 明确是否需要多卡/多机/重试/重启恢复（当前不支持）
+
+## 7. 参考
+
+- 最小适配示例：`examples/fake_search.py`
+- 配置模板：`examples/config.example.yaml`
+- Runner 契约：`docs/design_detailed.md` §3、§6
+- 调度/预测：`docs/design.md`

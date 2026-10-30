@@ -218,3 +218,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Orchestrator experiment artifacts
+runs/
+*.db
+*.db-wal
+*.db-shm

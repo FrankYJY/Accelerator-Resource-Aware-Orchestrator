@@ -1,0 +1,199 @@
+# 故障排查
+
+> 读者：操作者 / 维护者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：新故障、支持问题、行为变化
+
+先看三处：
+
+1. `<EXPERIMENT_ROOT>/logs/core.log`
+2. `<EXPERIMENT_ROOT>/orchestrator/state.json`（`mode`、`counts`、`watchdog`）
+3. `<EXPERIMENT_ROOT>/resource_monitor/index.jsonl`（最近任务状态/错误类型）
+
+## 1. 快速索引
+
+| 现象 | 先查 | 常见原因 / 处理 |
+|---|---|---|
+| `ModuleNotFoundError: your_project.orch_adapter` | `core.log`；`source.module`/`sys_path` | `module` 写了路径；适配目录不在 `sys.path`；见 §2.1 |
+| `source.sys_path entry is not a directory` | 配置里的 `sys_path` | 路径拼错；相对路径按配置文件目录解析 |
+| 配置校验错误 | 报错字段 | `count_mode`、`config_format`、端口、比例等越界；对照 `examples/config.example.yaml` |
+| 资源面板 8010/8011 起不来 | `logs/resource_panel.log`、`logs/hpo_panel.log` | 端口占用；`optuna-dashboard` 未安装；见 §2.2 |
+| 资源面板没数据 | 面板 `--root`；`state.json` 是否存在 | 指错实验根目录；core 没启动 |
+| 任务 `missing_result` | 任务 `logs/stderr.log`；`ORCH_RESULT_PATH` | 任务没写 `result.json`；相对路径错；见 §2.3 |
+| 任务 `nonzero_exit` | 任务 stdout/stderr；退出码 | 任务自身失败；看日志 |
+| `vram_oom` | `index.jsonl` 的 `peaks.vram_bytes`；`nvidia-smi` | 预测偏低或同卡任务过多；见 §2.4 |
+| `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
+| `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
+| 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
+| 进程残留 / 监控丢失 | 任务是否 daemon/nohup | 根进程没有 wait 子进程；见 §2.7 |
+| SQLite `database is locked` | 是否多个 core / 多个写者 | 单 dispatcher；WAL；不要多写者；见 §2.8 |
+| study direction 不匹配 | `core.log` / Optuna 报错 | 同名 study 已存在且方向不同；换名字或慎重处理旧 study |
+| `build_task` 异常后不再生成 | `core.log` 的 traceback | 适配器 bug；当前会停止生成；见 §2.9 |
+| 目标数明显偏少/偏多 | `state.json` 的 `counts`、`count_mode` | 失败/跳过/在飞；`completed_running` 语义；见 §2.10 |
+| 大量任务 `skipped_never_fits` | `index.jsonl` 的 `estimate` | 预测默认值/历史估计超过设备容量；见 §2.11 |
+| 磁盘满 | `du -sh <EXPERIMENT_ROOT>` | `runs/` 增长；采样/日志保留；见 §2.12 |
+| Windows `bash: script not found` | 任务的 `cwd`/脚本路径 | 相对路径相对 `cwd`；用绝对路径或 `TaskSpec.cwd`；见 §2.13 |
+| 任务找不到 conda/Python | `command` 里的解释器 | 核心 env ≠ 任务 env；用绝对解释器/`conda run`；见 §2.14 |
+| 面板 503 / 连不上 | 代理设置；端口 | Windows 代理；`curl --noproxy "*"`；端口未监听 |
+| HPO 面板把排队显示成 RUNNING | Optuna 语义 | `study.ask()` 即 RUNNING；用 `queue_state` user_attr；见 §2.15 |
+| core 不停 / 不启动 | `<root>/orchestrator/stop` | 残留 stop 文件；core 启动时会清理；见 §2.16 |
+| `state.json` 不更新 | `core.log` | core 崩溃/被强杀；重启；当前无队列恢复 |
+| launcher 起来后马上退出 | `core.log`；target 很小 | 短实验 core 先结束，面板随后被收；长实验正常；见 §2.17 |
+
+## 2. 常见问题详述
+
+### 2.1 适配模块 import 失败
+
+`source.module` 是点号模块名，不是路径。三种修法：
+
+```yaml
+source:
+  module: your_project.orch_adapter
+  sys_path:
+    - ../your_project        # 相对配置文件，或绝对路径
+```
+
+或：
+
+```bash
+PYTHONPATH=/path/to/your_project python -m orchestrator.run --config <CONFIG_PATH>
+# 或
+python -m pip install -e /path/to/your_project
+```
+
+单文件 `orch_adapter.py`：`module: orch_adapter`，`sys_path` 指向它的父目录。详见 [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md)。
+
+### 2.2 面板端口/依赖
+
+- 端口占用：
+  - Windows：`netstat -ano | findstr :8010`
+  - Linux：`lsof -i :8010`
+  - 改配置里的 `dashboard.resource_port` / `hpo_port`。
+- `optuna-dashboard` 未安装：`pip install optuna-dashboard`；launcher 会告警但 core 继续。
+- 面板 `--root` 必须是实验根目录（含 `orchestrator/state.json`）。
+
+### 2.3 `missing_result` / 任务结果无效
+
+任务必须在 `ORCH_RESULT_PATH`（或 `TaskSpec.result_path`）写：
+
+```json
+{"status":"ok","objectives":[0.87]}
+```
+
+检查：
+
+- 任务是否真的写文件；
+- 路径是否相对；Runner 会把相对 `result_path` 解析到 `workdir`，但任务命令里的相对路径是相对 `cwd`；
+- 是否退出码非 0；
+- 是否 OOM/被杀，任务没机会写结果。
+
+### 2.4 `vram_oom`
+
+- 看 `index.jsonl` 的 `peaks.vram_bytes` 和 `estimate`；
+- 预测偏低时，提高 `predictor.safety_factor`，或积累更多冷启动样本；
+- 当前没有 `max_tasks_per_gpu` 参数；临时可把配置 `devices[].total_vram_bytes` 调小来减少同卡装箱（谨慎，会降低吞吐）；
+- 显存 OOM 只影响单个任务；失败会作为删失样本回灌预测器；
+- 昇腾/实卡 NVML 未验证，先在目标机器小规模测试。
+
+### 2.5 `host_oom_guard` / 宿主内存低
+
+- `state.json` 的 `watchdog.below_hard` 持续增长；
+- `system.jsonl` 的 `host_available_bytes` 低于 `reserve_bytes`；
+- 处理：
+  1. 停止新任务（准入会自动阻止）；
+  2. 降低并发/`max_pending`，或暂时停掉部分任务；
+  3. 按机器调整 `host_mem.reserve_gib` / `reserve_ratio` / `hard_ratio`；
+  4. 检查共享宿主是否有别的进程占用；
+- 看门狗会杀掉占用最大的任务并标记 `host_oom_guard`；该任务不会写正常结果。
+
+### 2.6 任务用错卡 / 看不到卡
+
+- Runner 在子进程 env 里**只设一次** `CUDA_VISIBLE_DEVICES=<uuid>`（或昇腾 `ASCEND_RT_VISIBLE_DEVICES`）；
+- 任务内部不要再设置 `CUDA_VISIBLE_DEVICES`，也不要用物理卡号 `torch.cuda.set_device(gpu_id)`；
+- 任务内应看到 `cuda:0` / `npu:0`；
+- 容器里以容器内视角为准；不要映射回宿主物理索引。
+
+### 2.7 进程残留 / 监控丢失
+
+- Monitor 跟踪 Runner 的根进程树；如果任务用 `nohup`/daemon 把子进程放走，监控和清理会丢失；
+- 流水线根进程应 `wait` 所有子进程，正常退出；
+- 超时/取消时 Runner 会杀进程树；强杀 core 不会自动清理所有子进程（Windows 尤其）。
+
+### 2.8 SQLite `database is locked`
+
+- 一个 study 只允许一个 dispatcher 写；
+- WAL 已启用（`PRAGMA journal_mode=WAL`），Dashboard 可并发读；
+- 不要同时跑多个 core 指向同一个 `optuna.db`；
+- 不要手动编辑 SQLite；
+- 如果 DB 损坏，先备份，再考虑新 study 名；不要直接删正在用的 DB。
+
+### 2.9 `build_task` 异常导致停止生成
+
+当前 `Dispatcher._maybe_ask` 捕获 `source.ask()` 异常后会把 `stop_asking=True`，实验会停止生成新 trial。处理：
+
+- 看 `core.log` traceback；
+- 修适配器（常见：`build_task` 返回值不是 `TaskSpec`、路径不存在、命令为空）；
+- 重启 core；队列不会恢复，未完成任务需重新生成。
+
+### 2.10 目标数偏少/偏多
+
+`completed_running` 的停止条件是 `completed + 实际运行中 >= target`：
+
+- 失败/跳过不计入 completed，可能最终 completed < target；
+- 停止时在飞任务会导致 completed 略超；
+- 要按“提问数”封顶，用 `count_mode: asked`；
+- 防止不可行配置死循环，设置 `max_asked`。
+
+### 2.11 大量 `never_fits`
+
+- 预测需求超过最大单卡容量或 host 容量；
+- 常见于空历史时的默认 `predictor.default_vram_mib` 过大；
+- 处理：增加冷启动样本、降低默认值、检查 `devices[].total_vram_bytes`、或先用 `asked` 模式观察。
+
+### 2.12 磁盘增长
+
+- `resource_monitor/samples.jsonl` 每 1s 一条；长实验会大；
+- 定期归档/删除 `runs/<old>`；
+- 可调大 `monitor.interval_s`、调小 `flush_every_samples` 不影响体积（只影响落盘频率）；
+- 不要删除正在运行的实验目录。
+
+### 2.13 Windows Git Bash 路径
+
+- `TaskSpec.cwd` 是执行目录；命令里的相对脚本路径相对 `cwd`；
+- 优先用绝对路径；
+- Python 侧用 `Path`；Git Bash 的 `/d/...` 与 Windows `D:\...` 不要混用；
+- `bash` 必须在 PATH；conda 环境要在 Git Bash 里先激活，或在 `command` 里用绝对解释器。
+
+### 2.14 任务环境与核心环境不同
+
+- 核心进程需要 `orchestrator` + 适配模块；任务子进程可以用另一个 Python/conda；
+- 在 `build_task` 的 `command` 里写目标解释器，例如：
+  ```python
+  command=["/path/to/env/bin/python", "train.py", ...]
+  # 或 ["conda", "run", "-n", "<ENV_NAME>", "python", "train.py", ...]
+  ```
+- 当前没有自动激活 conda env 的功能。
+
+### 2.15 HPO 面板显示排队为 RUNNING
+
+`study.ask()` 一调用 trial 就是 RUNNING；排队中的 trial 在 Optuna 侧也是 RUNNING。资源面板的 `queue` 才是真实排队状态；为避免混淆，可以看 trial 的 `queue_state` user_attr。
+
+### 2.16 停止文件 / core 不停
+
+- 停止文件：`<EXPERIMENT_ROOT>/orchestrator/stop`；
+- core 启动时会删除残留 stop 文件；如果 core 不启动，先检查该文件/权限；
+- launcher 的 `Ctrl+C` 会写 stop 文件并等待 core；超时后才 terminate；
+- 强杀 core 会留下 RUNNING trial 和可能的子进程。
+
+### 2.17 Launcher 起来后很快退出
+
+如果 `target_trials` 很小、任务很短，core 可能在面板完成启动前就结束，launcher 会按设计收掉面板。这是正常行为；长实验不会。要验证面板，让 core 跑久一点或用 `--only-panels` 指向已有实验根目录。
+
+## 3. 什么时候停下来升级问题
+
+- 需要在没有 GPU/昇腾的机器上验证硬件相关结论；
+- 需要删除/覆盖正在使用的实验数据或 study DB；
+- 发现密钥、凭据、个人信息；
+- 多个实验共用同一 SQLite/study，可能出现写冲突；
+- 需要发布/推送/对外暴露面板；
+- 任务失败原因无法从 `core.log`、`index.jsonl`、任务 `stderr.log` 判断。
+
+停下来时说明：卡在哪、已有证据、最小安全下一步。

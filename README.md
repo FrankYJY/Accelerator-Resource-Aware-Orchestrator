@@ -1,0 +1,118 @@
+# Accelerator-Resource-Aware-Orchestrator
+
+面向异构加速卡（NVIDIA / 昇腾）的资源感知编排器，支持进程树级资源监控与可插拔超参搜索（当前实现为 Optuna）。
+
+Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with process-tree monitoring and pluggable HPO (currently Optuna).
+
+## 当前实现
+
+- 单机、单卡任务、一卡多任务；NVIDIA/CPU 可用，昇腾留接口。
+- FIFO + 队首预留不变量，大任务不会因小任务插队饿死。
+- 冷启动 K=3/卡，之后按历史分位数准入。
+- Runner 子进程 + 单次设备可见性 env + 进程树清理 + host 内存看门狗。
+- 每任务监控（`resource_monitor/`）与整机监控；SQLite（WAL）存 Optuna。
+- 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
+
+## 文档
+
+| 文档 | 用途 |
+|---|---|
+| [docs/INDEX.md](docs/INDEX.md) | 文档地图、读者、状态、更新触发 |
+| [docs/INSTALL.md](docs/INSTALL.md) | 安装、配置、验证、移动、卸载 |
+| [docs/HUMAN_USAGE.md](docs/HUMAN_USAGE.md) | 启动、观察、停止、恢复 |
+| [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md) | 外部任务/流水线接入 |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 故障诊断与恢复 |
+| [docs/design.md](docs/design.md) / [design_detailed.md](docs/design_detailed.md) | 设计决策与详细理由 |
+| [docs/VERIFICATION.md](docs/VERIFICATION.md) | 已验证命令、结果、未验证项 |
+| [docs/LLM_PROMPT.md](docs/LLM_PROMPT.md) | Agent 操作边界与停止条件 |
+| [docs/demand.md](docs/demand.md) | 需求与边界 |
+
+## 快速开始
+
+```bash
+pip install -r requirements.txt
+
+# 只跑核心
+python -m orchestrator.run --config examples/config.example.yaml
+
+# 核心 + 资源面板 + HPO 面板（一键）
+python -m orchestrator.launch --config examples/config.example.yaml
+
+# 只起面板
+python -m orchestrator.launch --only-panels --config examples/config.example.yaml
+```
+
+示例端口在配置里：资源面板 8010、HPO 面板 8011；绑 `0.0.0.0`，研发局域网直接访问，无鉴权。
+
+首次成功检查：
+
+```bash
+python -m pytest -q          # 期望 21 passed
+python -m orchestrator.run --config examples/config.example.yaml
+# 检查 runs/demo/orchestrator/state.json：mode 最终为 done
+```
+
+## 接入自己的搜索空间
+
+配置里的 `source.module` 指向一个 Python 模块，提供：
+
+```python
+def suggest(trial) -> dict:
+    return {"lr": trial.suggest_float("lr", 1e-5, 1e-2, log=True)}
+
+def build_task(*, trial_number, params, task_id, workdir, config_path):
+    # 直接返回 argv；sh / python 都是子进程，不包 wrapper。
+    return TaskSpec(
+        task_id=task_id,
+        trial_id=str(trial_number),
+        family="my-pipeline",
+        command=["bash", "/abs/path/pipeline.sh", "--config", str(config_path),
+                 "--result", str(Path(workdir) / "result.json")],
+        workdir=workdir,          # 输出/监控/result 的目录
+        cwd="/abs/path/to/repo",  # 子进程实际工作目录；省略则用 workdir
+        config=params,
+        result_path=Path(workdir) / "result.json",
+    )
+
+    # 旧写法（不使用 cwd，仅作参考）：把 cd 和脚本拼成一条 shell 命令。
+    # 注意：路径有空格时请用 shlex.quote；输出/result 仍用绝对路径。
+    # result_path = Path(workdir) / "result.json"
+    # return TaskSpec(
+    #     task_id=task_id,
+    #     trial_id=str(trial_number),
+    #     family="my-pipeline",
+    #     command=[
+    #         "bash", "-lc",
+    #         f"cd /abs/path/to/repo && bash /abs/path/pipeline.sh "
+    #         f"--config {config_path} --result {result_path}",
+    #     ],
+    #     workdir=workdir,
+    #     config=params,
+    #     result_path=result_path,
+    # )
+```
+
+- 适配器在调用 `build_task` 前写 `config.{json|yaml}`（`source.config_format`，默认 json）。
+- `source.module` 是点号模块名，不是文件路径。单文件 `orch_adapter.py` → `module: orch_adapter` + `sys_path: ["/path/to/dir"]`；包 `pkg/adapter.py` → `module: pkg.adapter` + `sys_path: ["/path/to/parent"]`。`sys_path` 的相对路径按配置文件目录解析；只有核心进程 import 它，任务子进程不 import。
+- 设备由 Runner 通过 `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` 设置一次；命令里不要再传物理卡号。
+- `workdir` 是任务输出/监控目录；`cwd` 是 `Popen` 的工作目录，适合"必须先 cd 到某个目录再跑 sh"的脚本。`cwd` 省略时用 `workdir`；相对 `cwd` 按 `workdir` 解析。
+- 任务写 `result.json`：`{"status":"ok","objectives":[score]}`；详细契约见 `docs/design_detailed.md`。
+
+## 目录
+
+```
+orchestrator/
+  scheduler/      # 队列、准入、队首预留、dispatcher
+  runner/         # 子进程、进程树、超时、结果
+  monitor/        # TaskMonitor / SystemMonitor / NVML
+  predictor/      # 历史分位数预测
+  sources/        # Optuna ask/tell 适配器
+  dashboard/      # 可选只读面板（资源面板自定义）
+  run.py          # 核心入口
+  launch.py       # 一键启动器
+examples/         # fake search space + fake task + 配置
+tests/            # 单元/集成测试
+docs/             # 需求、结论、详细设计
+```
+
+根目录的 `worker.py`、`init_study.py`、`launch_workers.sh`、`optuna_objective.py` 是早期 Optuna 原型，保留作参考，新实现不依赖它们。
