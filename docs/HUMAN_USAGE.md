@@ -4,7 +4,7 @@
 
 ## 1. 一次实验的正常流程
 
-1. 准备配置：复制 `examples/config.example.yaml`，设置 `experiment_root`、`source`、`target_trials`、`cold_start`、`host_mem`。
+1. 准备配置：复制 `examples/config.example.yaml`，设置 `base_dir`、`experiment_root`、`source`、`target_trials`/`increment_trials`、`cold_start`、`host_mem`。
 2. 启动前检查：磁盘空间、host 可用内存、`nvidia-smi`/设备可见性、端口占用。
 3. 启动核心：
    ```bash
@@ -29,29 +29,44 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 
 - `mode`：`cold_start` / `running` / `stopping` / `done`
 - `counts`：`asked / queued / running / completed / failed / skipped / cancelled`
+- `target_mode` / `target_trials` / `increment_trials` / `cumulative_baseline`：目标模式与计数
 - `queue` / `running`：任务、trial、设备、估计资源
 - `system`：host 总量/可用、每卡 used/total/external/free
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
+- `scheduler`：`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
 - `cold_start`：是否阶段 A、剩余预算
 - `stop_asking`：是否已停止生成新 trial
 
 ### 2.2 资源数据
 
-- 单任务原始采样：`<EXPERIMENT_ROOT>/tasks/<task_id>/resource_monitor/samples.jsonl`
-- 单任务汇总：同目录 `summary.json`
-- 单任务元数据/状态：`meta.json`
+- 任务实验目录：`<EXPERIMENT_ROOT>/tasks/<task_id>/`（`experiment_dir`，bash 产物）
+- 单任务元数据：`<EXPERIMENT_ROOT>/tasks/<task_id>/.orchestrator/`
+  - `resource_monitor/samples.jsonl`、`summary.json`、`meta.json`
+  - `result.json`、`config.json`、`logs/`
 - 整机时间线：`<EXPERIMENT_ROOT>/resource_monitor/system.jsonl`
 - 任务索引：`<EXPERIMENT_ROOT>/resource_monitor/index.jsonl`
 - 准入决策：`<EXPERIMENT_ROOT>/orchestrator/decisions.jsonl`
+- active-run 标记：`<EXPERIMENT_ROOT>/orchestrator/active_run.json`
 
 ### 2.3 日志
 
 - 核心：`<EXPERIMENT_ROOT>/logs/core.log`
 - 资源面板：`<EXPERIMENT_ROOT>/logs/resource_panel.log`
 - HPO 面板：`<EXPERIMENT_ROOT>/logs/hpo_panel.log`
-- 单个任务：`<EXPERIMENT_ROOT>/tasks/<task_id>/logs/stdout.log`、`stderr.log`
+- 单个任务：`<EXPERIMENT_ROOT>/tasks/<task_id>/.orchestrator/logs/stdout.log`、`stderr.log`
 
-### 2.4 面板
+### 2.4 active-run 标记
+
+`<EXPERIMENT_ROOT>/orchestrator/active_run.json` 由 core 心跳维护：
+
+- 正常启动/运行：存在，`heartbeat_at` 每 5s 更新；
+- 正常停止：删除；
+- 崩溃/强杀：留下 stale 标记；
+- 启动第二个 core：若标记活跃，直接报错退出；
+- 标记 stale：新 core 接管，并把旧 `RUNNING` trial 标 FAIL；
+- PID 活着但心跳过期：默认拒绝，确认后可加 `--force` 接管。
+
+### 2.5 面板
 
 - 资源面板：`http://<HOST>:<PORT>/`，默认示例 8010；总览、设备、队列、运行中、历史曲线、任务表。
 - HPO 面板：`http://<HOST>:<PORT>/`，默认示例 8011；Optuna 官方 Dashboard，读同一个 SQLite。
@@ -79,7 +94,8 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
   ```bash
   touch <EXPERIMENT_ROOT>/orchestrator/stop
   ```
-- 停止时：队列取消、运行中任务终止并标记 `cancelled`；`state.json` 最终 `mode=done`。
+- 无上限（`target_trials` 和 `increment_trials` 都为 null）时，启动会打 warning；`Ctrl+C` 一次或 stop 文件结束。
+- 停止时：队列取消、运行中任务终止并标记 `cancelled`；`state.json` 最终 `mode=done`；active-run 标记删除。
 
 ### 4.2 强制停止
 
@@ -88,13 +104,15 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 ### 4.3 停止后会发生什么
 
 - 队列**不持久化**；重启 core 不会恢复未完成任务。
-- Optuna storage 里可能残留 `RUNNING` trial（进程被强杀时）；当前没有自动对账。
+- 被强杀时 storage 里可能残留 `RUNNING` trial；下次启动获得 active-run 租约后会**自动标 FAIL**。
+- 同一 study root 只允许一个 active dispatcher；第二个启动会检测 `active_run.json` 并报错退出。
 - 面板关闭不影响实验；实验结束后可单独启动面板看历史。
 
 ## 5. 重启
 
 - **面板**：直接重启，只读文件/SQLite，历史仍在。
-- **core**：会创建新的内存队列；study 仍是同一个（`load_if_exists`），但未完成任务不会自动续跑。不要同时跑两个 dispatcher 写同一个 SQLite study。
+- **core**：会加载同一个 study，trial 继续追加；旧 RUNNING 会被标 FAIL；未完成任务/队列不会自动续跑。不要同时跑两个 dispatcher：active-run 检测会拒绝第二个。
+- 续跑目标：`target_trials` 是 study 累计；`increment_trials` 是本次增量；两个都 null 是无上限。
 - 如果只是看历史：只启动资源面板或 `optuna-dashboard`，不要启动 core。
 
 ## 6. 实验结束检查

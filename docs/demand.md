@@ -8,6 +8,7 @@
 - 单机；未来多机、多卡任务、环节级编排，当前不做。
 - 单任务占一张卡；允许一张卡同时跑多个任务。
 - Python 环境按需安装，不固定版本。
+- 路径：`base_dir` 为相对路径基准（null = 配置文件目录）；`<experiment_root>/tasks/<task_id>/` 是任务实验目录，`.orchestrator/` 放元数据/result/monitor。
 
 ## 任务
 
@@ -22,6 +23,7 @@
 - 优先级按生成顺序 FIFO；不预测任务时长。
 - 大任务不因小任务插队而饿死：队首预留 + 其他卡回填。
 - “放不下就跳过”只用于空载也放不下；能等则等。
+- 目标：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，手动停。
 
 ## 资源与监控
 
@@ -41,7 +43,8 @@
 ## HPO
 
 - 先 Optuna，接口可替换；单 study = 单流水线族。
-- 调度器用 `ask/tell`；跳过/失败映射 `PRUNED`/`FAIL`；目标数支持 `completed+running` 与 `asked` 两种模式。
+- 调度器用 `ask/tell`；跳过/失败映射 `PRUNED`/`FAIL`；目标数支持 `completed+running` 与 `asked` 两种统计策略。
+- 续跑加载已有 study 并追加；同一 study root 只允许一个 active dispatcher，启动时检测；旧 RUNNING 自动标 FAIL。
 - 暂不把失败反馈给生成器；加 `max_asked` 防死循环。
 
 ## 运行与可视化

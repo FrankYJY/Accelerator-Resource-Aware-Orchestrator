@@ -83,6 +83,9 @@ class DashboardConfig:
 @dataclass
 class OrchestratorConfig:
     experiment_root: Path
+    # Base for relative config paths. None means "use the config file dir"
+    # when loaded from disk; manually constructed configs may leave it None.
+    base_dir: Path | None = None
     study: StudyConfig = field(default_factory=StudyConfig)
     source: SourceConfig = field(default_factory=SourceConfig)
     cold_start: ColdStartConfig = field(default_factory=ColdStartConfig)
@@ -91,10 +94,17 @@ class OrchestratorConfig:
     runner: RunnerConfig = field(default_factory=RunnerConfig)
     predictor: PredictorConfig = field(default_factory=PredictorConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
+    # Exactly one of target_trials / increment_trials may be non-null.
+    # target_trials is cumulative over the study; increment_trials is this run.
+    # Both null = unbounded; stop manually with one Ctrl+C or the stop file.
     target_trials: int | None = None
+    increment_trials: int | None = None
     count_mode: str = "completed_running"  # completed_running | asked
     max_asked: int | None = None
     max_pending: int = 8
+    # Global minimum interval between two task starts, in seconds.
+    # 0 disables the gate. Applies to cold-start and normal starts.
+    min_start_interval_s: float = 0.0
     state_write_interval_s: float = 2.0
     devices: list[dict[str, Any]] | None = None
 
@@ -173,12 +183,18 @@ class OrchestratorConfig:
 
         if self.count_mode not in {"completed_running", "asked"}:
             raise ValueError("count_mode must be 'completed_running' or 'asked'")
+        if self.target_trials is not None and self.increment_trials is not None:
+            raise ValueError("only one of target_trials / increment_trials may be non-null")
         if self.target_trials is not None and self.target_trials < 1:
             raise ValueError("target_trials must be >= 1 or null")
+        if self.increment_trials is not None and self.increment_trials < 1:
+            raise ValueError("increment_trials must be >= 1 or null")
         if self.max_asked is not None and self.max_asked < 1:
             raise ValueError("max_asked must be >= 1 or null")
         if self.max_pending < 1:
             raise ValueError("max_pending must be >= 1")
+        if self.min_start_interval_s < 0:
+            raise ValueError("min_start_interval_s must be >= 0")
         if self.state_write_interval_s <= 0:
             raise ValueError("state_write_interval_s must be > 0")
 
@@ -263,7 +279,18 @@ def _load_raw(path: Path) -> dict[str, Any]:
 def load_config(path: str | Path) -> OrchestratorConfig:
     config_path = Path(path).expanduser().resolve()
     data = _load_raw(config_path)
-    base = config_path.parent
+    config_dir = config_path.parent
+
+    # base_dir: null -> config file directory; relative -> config file dir;
+    # absolute -> unchanged. All relative config paths use this base.
+    base_raw = data.get("base_dir")
+    if base_raw is None:
+        base = config_dir.resolve()
+    else:
+        base_path = Path(str(base_raw)).expanduser()
+        if not base_path.is_absolute():
+            base_path = config_dir / base_path
+        base = base_path.resolve()
 
     experiment_root = _resolve_path(data.get("experiment_root", "runs/default"), base)
 
@@ -341,6 +368,7 @@ def load_config(path: str | Path) -> OrchestratorConfig:
 
     cfg = OrchestratorConfig(
         experiment_root=experiment_root,
+        base_dir=base,
         study=study,
         source=source,
         cold_start=cold_start,
@@ -350,9 +378,11 @@ def load_config(path: str | Path) -> OrchestratorConfig:
         predictor=predictor,
         dashboard=dashboard,
         target_trials=data.get("target_trials"),
+        increment_trials=data.get("increment_trials"),
         count_mode=str(data.get("count_mode", "completed_running")),
         max_asked=data.get("max_asked"),
         max_pending=int(data.get("max_pending", 8)),
+        min_start_interval_s=float(data.get("min_start_interval_s", 0.0)),
         state_write_interval_s=float(data.get("state_write_interval_s", 2.0)),
         devices=data.get("devices"),
     )

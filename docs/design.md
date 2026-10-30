@@ -17,6 +17,11 @@
 - 设备可见性环境变量由 Runner 设置一次，任务内部不再修改。
 - 失败不污染 Optuna 目标；先只记录，后续再决定是否反馈给生成器。
 - 当前只有一个流水线族：同一入口/工作流、仅超参数不同的一组任务（单 study = 单超参空间）。`family` 仍作为元数据保留，为未来多族留口子。
+- 路径基准：`base_dir`（null = 配置文件目录）；相对 `experiment_root`、`source.sys_path`、task `cwd` 都以它为准；绝对路径原样。
+- 目录：`<experiment_root>/tasks/trial-XXXXXX/` 是 experiment_dir；`.orchestrator/` 是 task_dir（config/result/monitor/logs）。
+- 目标模式：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件手动停。
+- 续跑：同一 study root 加载已有 study，新 trial 追加；旧 RUNNING 在获得 active-run 租约后自动标 FAIL；队列/在飞任务不恢复。
+- 同一 study root 只允许一个 active dispatcher；启动检查 `active_run.json`，活跃则报错退出；PID 活着但心跳过期默认拒绝，`--force` 才接管。
 
 ## 2. 分层与职责
 
@@ -52,6 +57,7 @@ Monitor
 - host 内存是全局资源，同样进入不变量。
 - `d_H > 单卡容量` 或 `d_H > host 容量` → `never_fits`，跳过。
 - 不绑定具体卡；每次任务完成/新任务到达重新检查。
+- 可选启动节流：`min_start_interval_s` 控制两次任务启动之间的**全局**最小间隔（冷启动/队首/回填共用）；0 = 关闭。
 
 ### 3.2 冷启动
 
@@ -70,13 +76,17 @@ Monitor
 
 ### 4.1 数据布局
 
-每个任务输出目录：
+每个任务元数据目录（`task_dir = <experiment_root>/tasks/<task_id>/.orchestrator`）：
 
 ```
-<task_output>/resource_monitor/
-    meta.json        # task_id, trial_id, config hash, device uuid, start/end, status, error_type
-    samples.jsonl    # 原始采样
-    summary.json     # 每资源 peak/mean/p95/p99
+<task_dir>/
+    config.json
+    result.json      # 任务写的最终返回值
+    logs/
+    resource_monitor/
+        meta.json    # task_id, trial_id, config hash, device uuid, start/end, status, error_type
+        samples.jsonl# 原始采样
+        summary.json # 每资源 peak/mean/p95/p99
 ```
 
 实验根目录：
@@ -134,16 +144,22 @@ Monitor
 ### 5.2 目标计数与已知简化
 
 - Dispatcher 自己维护 `queued/running/done/skipped`，不直接用 Optuna 的 RUNNING。
-- 模式：
-  - `completed_running`：completed + 实际 running ≥ N 停止；跳过不计；允许略超。
-  - `asked`：asked ≥ N 停止；跳过/失败占预算。
-- 已知简化：最终完成数可能略少于目标（停止时在飞、跳过、失败）；不做补偿重试；先记录，后续处理。
+- 目标模式：
+  - `target_trials`：study 累计目标；启动时从 storage 取 baseline（COMPLETE 或总 trial 数，取决于 `count_mode`）。
+  - `increment_trials`：本次 dispatcher 的增量目标。
+  - 两个都 null：无上限，Ctrl+C / stop 文件手动停；启动打 warning。
+  - `max_asked` 仍是安全阀。
+- 统计策略 `count_mode` 与目标模式正交：
+  - `completed_running`：只数 COMPLETE + 实际 running；跳过/失败不计。
+  - `asked`：asked/总 trial 数，包含跳过/失败。
+- 已知简化：最终完成数可能略少于/略多于目标（在飞、跳过、失败）；不做补偿重试。
 - 队列有界（`max_pending`），避免大量 RUNNING 空挂。
-- 重启时从 storage + 持久化队列对账，清理孤儿 RUNNING。
+- 续跑加载已有 study；旧 RUNNING 在 active-run 租约获取后自动标 FAIL；队列不持久化。
 
 ## 6. Runner 契约
 
-- TaskSpec：`command`（argv，直接 sh 或 python，两者都是子进程）、`workdir`（输出/监控目录）、`cwd`（执行目录，省略时用 workdir）、`env`、`result_path`、`timeout`。
+- TaskSpec：`command`（argv，直接 sh 或 python，两者都是子进程）、`workdir`（task_dir：config/result/monitor/logs）、`experiment_dir`（任务实验文件夹，bash 产物）、`cwd`（执行目录，省略时用 base_dir；相对时按 base_dir）、`env`、`result_path`、`timeout`。
+- `cwd` 只设置 `Popen(cwd=...)`；`$0` 是 command 的 argv[0]，复制脚本会改变它，Runner 不修复。
   - sh: `["bash", "pipeline.sh", "--config", ...]`
   - python: `["python", "-m", "my_pipeline", "--config", ...]`
 - 设备可见性 env 只设一次：`CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES`。
@@ -157,6 +173,7 @@ Monitor
 - Optuna：SQLite + WAL + `busy_timeout`；单 dispatcher 单写者。
 - 规模大/多 dispatcher：PostgreSQL。
 - 监控：文件（JSONL/JSON），不占 Optuna 库。
+- Active-run：`<experiment_root>/orchestrator/active_run.json` 心跳；活跃则拒绝第二个 dispatcher；stale 接管后把旧 RUNNING 标 FAIL。
 
 ## 8. 可视化与运行状态（可选）
 

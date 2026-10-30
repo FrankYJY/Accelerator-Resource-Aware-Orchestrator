@@ -4,6 +4,7 @@
 > 面向“任务实现和流水线与我们不同”的使用者。
 > 目标：说清楚需要了解什么、要提供什么、怎么放置和调用，以及当前这套系统对调用者的限制。
 > 相关：[INSTALL.md](./INSTALL.md)、[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)、[VERIFICATION.md](./VERIFICATION.md)。
+> 最小示例：[examples/README.md](../examples/README.md)、[examples/fake_search.py](../examples/fake_search.py)、[examples/fake_task.py](../examples/fake_task.py)。
 
 ## 1. 这套系统负责什么、不负责什么
 
@@ -72,7 +73,9 @@ def suggest(trial) -> dict:
     # 你的搜索空间；返回的 dict 就是 trial 参数
     ...
 
-def build_task(*, trial_number, params, task_id, workdir, config_path):
+def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config_path):
+    # workdir        = task_dir：config/result/monitor/logs
+    # experiment_dir = 任务实验文件夹：bash 只写这里
     # 返回 TaskSpec；这里只构造"怎么跑"，不跑任务
     ...
 ```
@@ -82,8 +85,9 @@ def build_task(*, trial_number, params, task_id, workdir, config_path):
 | 字段 | 谁消费 | 说明 |
 |---|---|---|
 | `command: list[str]` | Runner | 直接 argv，`bash`/`python` 都行，不包 wrapper |
-| `workdir: Path` | Runner/Monitor | 任务输出、监控、`result.json` 的目录 |
-| `cwd: Path \| None` | Runner | 子进程实际运行目录；省略时用 `workdir`；相对值按 `workdir` 解析 |
+| `workdir: Path` | Runner/Monitor | task_dir：config/result/monitor/logs 的目录 |
+| `experiment_dir: Path` | 任务 | 任务实验文件夹；bash 只写这里 |
+| `cwd: Path \| None` | Runner | 子进程实际运行目录；省略时用 `base_dir`；相对值按 `base_dir` 解析 |
 | `env: dict[str,str]` | Runner | 额外环境变量 |
 | `result_path: Path` | Runner | 任务写结果的路径；默认 `<workdir>/result.json` |
 | `timeout_s: float \| None` | Runner | 超时杀进程树 |
@@ -96,7 +100,8 @@ def build_task(*, trial_number, params, task_id, workdir, config_path):
 任务命令需要满足：
 
 1. 读取 `config_path`（JSON/YAML，由适配器写）；
-2. 所有产物写到 `workdir`；
+2. 所有业务产物写到 `experiment_dir`（`ORCH_EXPERIMENT_DIR`）；
+   控制文件 `result.json` 写到 `workdir`（即 `.orchestrator/`，`ORCH_RESULT_PATH`）；
 3. 使用 Runner 给的单卡环境变量：
    - NVIDIA：`CUDA_VISIBLE_DEVICES=<uuid>`，任务内用 `cuda:0`；
    - 昇腾：`ASCEND_RT_VISIBLE_DEVICES=<index>`，任务内用 `npu:0`；
@@ -104,6 +109,23 @@ def build_task(*, trial_number, params, task_id, workdir, config_path):
 4. 结束时写 `result.json` 到 `ORCH_RESULT_PATH`（或 `result_path`）；
 5. 正常成功退出码 0；失败非 0；
 6. 如果脚本必须先 cd 到某个目录：用 `TaskSpec.cwd`，不要在命令里硬拼 `cd`（旧写法保留作参考）。
+
+### 2.4 任务/实验目录布局
+
+```text
+<experiment_root>/                  # study 根
+  optuna.db
+  state.json / system.jsonl / index.jsonl / decisions.jsonl
+  logs/
+  tasks/
+    trial-000123/                   # experiment_dir：bash 产物
+      .orchestrator/                # task_dir：config/result/monitor/logs
+        result.json
+```
+
+- `base_dir: null` → 配置文件目录；相对 `experiment_root` / `sys_path` / task `cwd` 都以它为准；
+- `tasks` 不是 `experiment_root`，它是 study 根下的任务文件夹集合；
+- 同一 study root 同时只跑一个 dispatcher（有 active-run 检测）。
 
 结果文件：
 
@@ -117,23 +139,65 @@ def build_task(*, trial_number, params, task_id, workdir, config_path):
 {"status": "failed", "error_type": "your_error", "error_message": "..."}
 ```
 
-### 2.4 编排器配置
+### 2.5 Runner 注入的环境变量
+
+| 变量 | 含义 |
+|---|---|
+| `ORCH_TASK_ID` | task id（`trial-000123`） |
+| `ORCH_TRIAL_ID` | Optuna trial number |
+| `ORCH_EXPERIMENT_DIR` | 任务实验文件夹；业务产物写这里 |
+| `ORCH_WORKDIR` | task_dir（`.orchestrator/`） |
+| `ORCH_CWD` | 实际 Popen cwd |
+| `ORCH_RESULT_PATH` | `result.json` 路径 |
+| `ORCH_DEVICE_ID` | 分配的卡 id |
+| `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` | 设备可见性；只设置一次 |
+
+### 2.6 编排器配置
 
 以 `examples/config.example.yaml` 为模板，至少改：
 
 - `experiment_root`
 - `study.storage` / `study.name` / `study.direction`
 - `source.module` / `suggest` / `build_task` / `family` / `config_format`
-- `target_trials` / `count_mode` / `max_asked`
+- `base_dir`（相对路径基准）
+- `target_trials` / `increment_trials`（最多一个非 null）/ `count_mode` / `max_asked`
 - `cold_start.per_device`
 - `host_mem`（按机器校准）
 - `dashboard`（如需要）
 
-### 2.5 Python 环境
+### 2.7 Python 环境
 
 - 编排器核心环境需要：`psutil`、`PyYAML`、`optuna`；GPU 监控需要 `nvidia-ml-py`；面板需要 `fastapi`/`uvicorn`；HPO 面板需要 `optuna-dashboard`。
 - 任务子进程可以使用**另一个** Python/conda 环境：在 `build_task` 的 `command` 里写那个环境的解释器路径，或用 `conda run -n your_env ...`。
 - 当前没有“自动激活 conda env / 每任务 venv”的功能，调用者自己解决。
+
+### 2.8 流水线设计约束
+
+MUST：
+
+- 业务产物写 `ORCH_EXPERIMENT_DIR`；不要依赖 `cwd`；
+- 写 `ORCH_RESULT_PATH`，成功退出码 0，失败非 0；
+- 根进程等待子进程；不要 nohup/daemon；
+- 不覆盖设备 env；用相对 `cuda:0` / `npu:0`；
+- 不修改原始 sh/源码；需要时复制到 `<experiment_dir>/.orchestrator/` 再运行，命令指向副本，`cwd` 保持配置的启动目录；注意 `$0`/`dirname "$0"` 会变；
+- 不写 study DB/state/index/其他任务目录。
+
+SHOULD：`set -euo pipefail`、失败也写 result、临时文件放实验目录并清理、日志走实验目录或 stdout/stderr。
+
+> 提示：共享数据集建议只读；这是使用习惯，不是编排器要求。不要求外围记录脚本版本/hash，也不引入文件锁。
+
+### `cwd` 与 `$0`
+
+Runner 内部是 `Popen(command, cwd = TaskSpec.cwd or base_dir)`：
+
+- `cwd` 只影响相对路径解析；
+- `$0` 是 `command` 的 argv[0]，由调用路径决定，不受 `cwd` 影响；
+- `source` 时 `$0` 是调用 shell，不是被 source 的脚本；用 `${BASH_SOURCE[0]}`；
+- 复制脚本到 `.orchestrator/` 后，若脚本用 `dirname "$0"`/`BASH_SOURCE` 找同级资源，会从副本目录找，可能找不到。
+
+处理：原地运行原脚本（最稳）；或复制脚本和同级资源；或让脚本用 `PIPELINE_HOME`/绝对路径/`ORCH_EXPERIMENT_DIR` 定位。不要用 `cwd` 去修复 `$0`，它改不了 argv[0]。编排器不复制/改写脚本，也不感知 `$0`。
+
+当前系统强制 result/退出码、设备 env、任务目录唯一、active-run；**输出位置和脚本只读主要靠调用者遵守**。详见 [examples/README.md](../examples/README.md)。
 
 ## 3. 怎么放置、怎么调用
 
@@ -190,6 +254,10 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 - `queue_state` 会写到 trial user_attr，Dashboard 可看。
 - 失败不反馈目标值；`max_asked` 是防不可行配置死循环的安全阀。
 - 当前 `study.direction` 只支持单目标 `maximize` / `minimize`，多目标尚未配置化。
+- 目标模式：`target_trials`（整个 study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件手动停。
+- `count_mode` 与目标模式正交：`completed_running` 只数成功/在飞，`asked` 连跳过/失败也数。
+- 续跑：同一 study root 加载已有 study，新 trial 继续追加；旧 `RUNNING` 在获得 active-run 租约后自动标 `FAIL`；队列/在飞任务不恢复。
+- 同一 study root 只允许一个 active dispatcher；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出；PID 活着但心跳过期默认拒绝，`--force` 才接管。
 
 ## 5. 当前对调用者的限制与风险
 
@@ -199,7 +267,9 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 | 没有每任务环境隔离 | 任务共享宿主机/继承核心 env | 在 `command` 里指定解释器/`conda run`，或用 `env` |
 | `build_task` 抛异常会停止生成 | 一次适配器错误会中断 study | 保证 `build_task` 健壮；后续可改成“跳过一个 trial 继续” |
 | 失败不自动重试 | 失败任务直接 FAIL | 任务内部重试，或后续加策略 |
-| 无重启队列恢复 | dispatcher 崩溃后队列/映射丢失 | 生产上用 supervisor 守护；后续实现持久化队列 |
+| 无重启队列恢复 | dispatcher 崩溃后队列/映射丢失；旧 RUNNING 会标 FAIL | 生产上用 supervisor 守护；不要依赖精确续跑在飞任务 |
+| 同 study root 并发 | 无 lock；同时启动会冲突 | active-run 检测会拒绝第二个；仍须遵守单 active |
+| 任务目录冲突 | 同一 study 重置/不同 study 共用 root 时 trial 号可能重复 | 一个 study root 一个 study；任务目录 `exist_ok=False` 会报错 |
 | 无抢占 | 大任务可能等很久 | 目前接受；可加 head 等待上限/抢占（未来） |
 | 目标数略超/略少 | `completed_running` 受在飞/失败影响 | 你已接受；可加 `asked` 模式或后续精确计数 |
 | 无 cgroup/Job Object | 资源靠准入 + 看门狗 | 生产上可加硬隔离（未来） |
@@ -218,8 +288,10 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 - [ ] `suggest(trial) -> dict`
 - [ ] `build_task(...) -> TaskSpec`
 - [ ] 任务命令读 config、写 `result.json`
+- [ ] 业务产物写到 `experiment_dir`
 - [ ] 设备只通过 env 给，任务内用相对索引
-- [ ] 需要固定执行目录时设 `TaskSpec.cwd`
+- [ ] 需要固定执行目录时设 `TaskSpec.cwd`（相对 `base_dir`）
+- [ ] 明确 `target_trials`（累计）或 `increment_trials`（增量），最多一个非 null
 - [ ] 任务进程树在根进程退出前结束（不要 daemon）
 - [ ] 先 target=1~2 跑通，再开冷启动/目标数/面板
 - [ ] 按机器校准 `host_mem` reserve、K、timeout

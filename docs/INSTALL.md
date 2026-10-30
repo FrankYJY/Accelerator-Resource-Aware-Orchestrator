@@ -56,28 +56,34 @@ cp examples/config.example.yaml <CONFIG_PATH>
 
 - `experiment_root`：实验输出根目录（任务、监控、SQLite、日志）；
 - `study.storage` / `study.name` / `study.direction`；
+- `base_dir`（相对路径基准；null = 配置文件目录）；
 - `source.module` / `suggest` / `build_task` / `family` / `config_format` / `sys_path`；
-- `target_trials` / `count_mode` / `max_asked`；
+- `target_trials`（study 累计）/ `increment_trials`（本次增量），最多一个非 null；两个 null = 无上限；
+- `count_mode` / `max_asked`；
+- `min_start_interval_s`（两次任务启动的全局最小间隔；0=不限制）；
 - `cold_start.per_device`；
 - `host_mem`（按机器校准）；
 - `dashboard`（端口、是否启用）。
 
 字段枚举/范围见 `examples/config.example.yaml` 注释；`orchestrator.config.validate()` 会拒绝明显非法值。
 
+同一 `experiment_root` 同时只能跑一个 core；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出。PID 活着但心跳过期时默认拒绝，确认后可加 `--force` 接管。
+
 ## 4. 验证
 
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：21 passed（以当前代码为准）
+# 期望：31 passed（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples
 
 # 3) fake 示例（Optuna + Runner + Monitor）
 python -m orchestrator.run --config examples/config.example.yaml
-# 期望：<REPO_ROOT>/runs/demo/ 下出现 state.json、index.jsonl、system.jsonl
-# state.json 的 mode 最终为 done
+# 期望：<REPO_ROOT>/runs/demo/ 下出现 optuna.db、state.json、index.jsonl、
+# system.jsonl、tasks/trial-XXXXXX/.orchestrator/result.json
+# state.json 的 mode 最终为 done；active_run.json 被删除
 
 # 4) 面板（可选）
 python -m orchestrator.launch --config examples/config.example.yaml

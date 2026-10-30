@@ -38,8 +38,10 @@ class TaskSpec:
     task_id: str
     command: list[str]
     workdir: Path
-    # Execution directory (Popen cwd). If None, workdir is used.
-    # Relative values are resolved against workdir.
+    # Task experiment folder: the bash pipeline writes its data here.
+    experiment_dir: Path | None = None
+    # Execution directory (Popen cwd). If None, the orchestrator base_dir is
+    # used; relative values are resolved against base_dir by Runner.
     cwd: Path | None = None
     family: str = "default"
     trial_id: str | None = None
@@ -52,6 +54,8 @@ class TaskSpec:
 
     def __post_init__(self) -> None:
         self.workdir = Path(self.workdir)
+        if self.experiment_dir is not None:
+            self.experiment_dir = Path(self.experiment_dir)
         if self.cwd is not None:
             self.cwd = Path(self.cwd)
         if self.result_path is None:
@@ -66,6 +70,7 @@ class TaskSpec:
             "family": self.family,
             "command": list(self.command),
             "workdir": str(self.workdir),
+            "experiment_dir": str(self.experiment_dir) if self.experiment_dir is not None else None,
             "cwd": str(self.cwd) if self.cwd is not None else None,
             "result_path": str(self.result_path),
             "timeout_s": self.timeout_s,

@@ -31,6 +31,7 @@ class OptunaTaskSource:
         study_config: StudyConfig,
         source_config: SourceConfig,
         experiment_root: str | Path,
+        base_dir: str | Path | None = None,
     ) -> None:
         try:
             import optuna
@@ -41,6 +42,7 @@ class OptunaTaskSource:
         self.study_config = study_config
         self.source_config = source_config
         self.experiment_root = Path(experiment_root)
+        self.base_dir = Path(base_dir) if base_dir is not None else self.experiment_root
 
         for entry in source_config.sys_path:
             path = Path(entry)
@@ -115,9 +117,18 @@ class OptunaTaskSource:
     def ask(self) -> TaskSpec | None:
         trial = self.study.ask()
         task_id = f"trial-{trial.number:06d}"
-        workdir = ensure_dir(self.experiment_root / "tasks" / task_id)
+        experiment_dir = self.experiment_root / "tasks" / task_id
+        try:
+            experiment_dir.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as exc:
+            self.study.tell(trial, state=self.optuna.trial.TrialState.FAIL)
+            raise RuntimeError(
+                f"task experiment directory already exists: {experiment_dir}; "
+                "refusing to reuse it"
+            ) from exc
+        task_dir = ensure_dir(experiment_dir / ".orchestrator")
         config_format = self.source_config.config_format.lower()
-        config_path = workdir / ("config.yaml" if config_format == "yaml" else "config.json")
+        config_path = task_dir / ("config.yaml" if config_format == "yaml" else "config.json")
         try:
             params = dict(self.suggest(trial) or {})
             self._write_config(config_path, params, config_format)
@@ -125,7 +136,8 @@ class OptunaTaskSource:
                 trial_number=trial.number,
                 params=params,
                 task_id=task_id,
-                workdir=workdir,
+                workdir=task_dir,
+                experiment_dir=experiment_dir,
                 config_path=config_path,
             )
             if not isinstance(spec, TaskSpec):
@@ -134,6 +146,15 @@ class OptunaTaskSource:
                 spec.trial_id = str(trial.number)
             if not spec.family or spec.family == "default":
                 spec.family = self.source_config.family
+            # The orchestrator owns the task metadata dir; keep monitor/result
+            # inside it. The task's own outputs go to experiment_dir.
+            spec.workdir = task_dir
+            if spec.experiment_dir is None:
+                spec.experiment_dir = experiment_dir
+            if spec.cwd is None:
+                spec.cwd = self.base_dir
+            if spec.result_path is None:
+                spec.result_path = task_dir / "result.json"
             trial.set_user_attr("task_id", task_id)
             trial.set_user_attr("queue_state", "asked")
             self._trials[spec.task_id] = trial
@@ -180,6 +201,24 @@ class OptunaTaskSource:
             trial.set_user_attr("queue_state", state)
         except Exception:
             pass
+
+    def cumulative_baseline(self, count_mode: str) -> int:
+        """Completed/asked trials already in the study (for target_trials)."""
+        trials = self.study.get_trials(deepcopy=False)
+        if count_mode == "asked":
+            return len(trials)
+        return sum(1 for t in trials if t.state == self.optuna.trial.TrialState.COMPLETE)
+
+    def fail_running_trials(self) -> int:
+        """Mark stale RUNNING trials FAIL. Call only after acquiring the lease."""
+        running = self.study.get_trials(
+            states=[self.optuna.trial.TrialState.RUNNING], deepcopy=False
+        )
+        for trial in running:
+            # get_trials() returns FrozenTrial; tell() accepts a Trial or an int
+            # trial number.
+            self.study.tell(trial.number, state=self.optuna.trial.TrialState.FAIL)
+        return len(running)
 
     def close(self) -> None:
         return None

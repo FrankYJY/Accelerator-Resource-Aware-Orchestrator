@@ -30,6 +30,7 @@
 | [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) | 操作者/维护者 | 出问题怎么诊断和恢复 | 当前 | 新故障/支持问题 |
 | [VERIFICATION.md](./VERIFICATION.md) | 维护者/评审者 | 哪些命令跑过、结果、哪些未验证 | 当前 | 发布/行为变化 |
 | [LLM_PROMPT.md](./LLM_PROMPT.md) | Agent | 能做什么、禁止什么、何时停止 | 当前 | 操作规则变化 |
+| [../examples/README.md](../examples/README.md) | 外部接入者 | 最小实现清单、环境变量、result 契约 | 当前 | 接入契约变化 |
 | [../examples/config.example.yaml](../examples/config.example.yaml) | 操作者 | 配置字段、枚举、范围 | 当前 | 配置 schema 变化 |
 
 ## 为什么没有这些文档

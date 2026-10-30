@@ -72,6 +72,84 @@ def test_cold_start_runs_task_with_default_vram_estimate(tmp_path: Path) -> None
     assert dispatcher.counts.skipped == 0
 
 
+def test_cumulative_target_uses_study_baseline(tmp_path: Path) -> None:
+    root = tmp_path / "exp_cumulative"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        target_trials=5,
+        increment_trials=None,
+        count_mode="completed_running",
+        max_pending=2,
+        state_write_interval_s=0.1,
+    )
+    source = FakeTaskSource(
+        [_spec(root, i) for i in range(3)],
+        baseline_completed=2,
+    )
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[CPU],
+        gpu=None,
+    )
+    dispatcher.run()
+    assert dispatcher.counts.completed == 3
+    assert len(source.told) == 3
+
+
+def test_min_start_interval_spaces_task_starts(tmp_path: Path) -> None:
+    root = tmp_path / "exp_interval"
+    interval = 0.35
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        target_trials=3,
+        count_mode="completed_running",
+        max_pending=3,
+        min_start_interval_s=interval,
+        state_write_interval_s=0.1,
+    )
+    source = FakeTaskSource([_spec(root, i) for i in range(3)])
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[CPU],
+        gpu=None,
+    )
+    thread = threading.Thread(target=dispatcher.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 30
+    while time.time() < deadline and len(source.told) < 3:
+        time.sleep(0.05)
+    if thread.is_alive():
+        dispatcher.request_stop()
+    thread.join(timeout=20)
+    assert not thread.is_alive()
+    assert len(source.told) == 3
+
+    decisions = [
+        json.loads(line)
+        for line in (root / "orchestrator" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    admits = [row for row in decisions if row.get("state") == "admit_now"]
+    assert len(admits) >= 3
+    starts = [float(row["ts"]) for row in admits]
+    diffs = [b - a for a, b in zip(starts, starts[1:])]
+    assert all(d >= interval - 0.05 for d in diffs), diffs
+
+
 def test_dispatcher_runs_three_tasks(tmp_path: Path) -> None:
     root = tmp_path / "exp"
     config = OrchestratorConfig(

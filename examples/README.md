@@ -1,0 +1,151 @@
+# 从 examples 接入
+
+如果你只是使用这套编排器，**不需要读 `orchestrator/` 核心代码**。需要看的是：
+
+- `examples/config.example.yaml`：编排器配置（字段、枚举、范围）
+- `examples/fake_search.py`：适配模块模板（`suggest` + `build_task`）
+- `examples/fake_task.py`：Python 流水线/任务模板（读 config、写 result）
+- `examples/pipeline_template.sh`：bash 流水线模板
+- `docs/INTEGRATION_GUIDE.md`：完整接入契约
+- `docs/INSTALL.md` / `docs/TROUBLESHOOTING.md`：安装与故障
+- 设计文档 `docs/design*.md` 是维护者参考，不是接入必读
+
+## 你要实现的 3 件事
+
+1. **搜索空间**
+   ```python
+   def suggest(trial) -> dict: ...
+   ```
+2. **任务构造**
+   ```python
+   def build_task(*, trial_number, params, task_id,
+                  workdir, experiment_dir, config_path) -> TaskSpec: ...
+   ```
+3. **可执行流水线**（bash 或 python 命令）：
+   - 读 `config_path`；
+   - 业务产物写 `experiment_dir`（`ORCH_EXPERIMENT_DIR`）；
+   - 结果写 `ORCH_RESULT_PATH`；
+   - 用 Runner 给的设备 env，不要覆盖。
+
+## 最小流程
+
+```bash
+pip install -r requirements.txt
+cp examples/config.example.yaml my_config.yaml
+# 改 base_dir / experiment_root / source.module / target_trials|increment_trials
+python -m orchestrator.launch --config my_config.yaml
+```
+
+先用 `examples.fake_search` 跑通，再把 `source.module` 换成你的模块。
+
+## TaskSpec 关键字段
+
+| 字段 | 含义 |
+|---|---|
+| `command` | argv；`bash`/`python` 都行 |
+| `workdir` | task_dir：config/result/monitor/logs（`.orchestrator/`） |
+| `experiment_dir` | 任务实验文件夹：bash 业务产物写这里 |
+| `cwd` | 子进程工作目录；省略用 `base_dir`；相对按 `base_dir` |
+| `result_path` | 默认 `workdir/result.json` |
+| `env` | 额外环境变量 |
+| `timeout_s` | 超时杀进程树 |
+| `config` | 参数 dict，预测器用它做历史索引 |
+
+## Runner 注入的环境变量
+
+| 变量 | 含义 |
+|---|---|
+| `ORCH_TASK_ID` | task id（`trial-000123`） |
+| `ORCH_TRIAL_ID` | Optuna trial number |
+| `ORCH_EXPERIMENT_DIR` | 任务实验文件夹；业务产物写这里 |
+| `ORCH_WORKDIR` | task_dir（`.orchestrator/`） |
+| `ORCH_CWD` | 实际 Popen cwd |
+| `ORCH_RESULT_PATH` | `result.json` 路径 |
+| `ORCH_DEVICE_ID` | 分配的卡 id |
+| `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` | 设备可见性；只设置一次 |
+
+## result.json
+
+任务结束写一次：
+
+```json
+{"status": "ok", "objectives": [0.87], "error_type": null, "error_message": null}
+```
+
+失败时写 `status=failed`/`error_type`，退出码非 0；Runner 读不到文件也会判失败。
+
+## 目标与 active-run
+
+- `target_trials`：study 累计目标；`increment_trials`：本次增量；**最多一个非 null**；
+- 两个都 null：无上限，`Ctrl+C` 一次或写 `<experiment_root>/orchestrator/stop` 停；
+- 同一 `experiment_root` 同时只允许一个 core；启动会检测 `active_run.json`；
+- PID 活着但心跳过期默认拒绝，确认后加 `--force`。
+
+## 流水线设计约束
+
+MUST（不满足会导致结果不可信/监控失效/互相污染）：
+
+- 业务产物写 `ORCH_EXPERIMENT_DIR`；不要依赖 `cwd`，`cwd` 可能是流水线仓库而不是实验目录；
+- `result.json` 写 `ORCH_RESULT_PATH`，成功退出码 0，失败非 0；
+- 根进程等待所有子进程结束；不要 `nohup`/daemon/`setsid`，否则监控和清理会丢失；
+- 不覆盖 `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES`，用相对 `cuda:0` / `npu:0`；
+- 不改原始 sh/源码：需要时把脚本复制到 `experiment_dir/.orchestrator/` 再运行，命令指向副本；`cwd` 仍保持你配置的启动路径；注意复制后 `$0`/`dirname "$0"` 会变；
+- 不写 `state.json`、`index.jsonl`、Optuna SQLite、其他任务目录；只写自己的 `experiment_dir` 和 `.orchestrator/result.json`；
+- 不要把输出写成相对 `cwd` 的固定路径；用 env 或绝对路径；
+- 不要中途修改正在跑的脚本/配置；配置由适配器写好后只读。
+
+SHOULD（影响可复现性/可运维性）：
+
+- 用 `set -euo pipefail`；失败时也尽量写 `result.json` 的 `status=failed`/error；
+- 临时文件放在 `experiment_dir` 下，结束时清理；
+- 日志写 `experiment_dir` 或 stdout/stderr（Runner 会收 `.orchestrator/logs/`）；
+- 不要依赖交互输入、固定端口、全局临时文件名；
+- 需要记录什么由脚本内部决定；编排器不要求记录脚本版本/hash。
+
+> 提示：共享数据集建议只读。这是使用习惯，不是编排器要求；本项目不引入文件锁。
+
+当前系统强制的是：`result.json`/退出码、设备 env、任务目录唯一、active-run；**输出位置、脚本只读、不写共享路径主要靠调用者遵守**，没有文件系统沙箱。
+
+### `cwd` 与 `$0` 的限制（内部机制）
+
+Runner 启动任务时执行的是：
+
+```text
+subprocess.Popen(command, cwd = TaskSpec.cwd or base_dir)
+```
+
+- `cwd` 只决定**相对路径从哪里解析**（`./data`、`../config`）；
+- `$0` 是 `command` 里的脚本路径（argv[0]），**不受 `cwd` 影响**；
+- `$0` 不是可靠的“脚本真实路径”：
+  - 绝对路径调用 → `$0` 是绝对路径；
+  - 相对路径调用 → `$0` 相对 `cwd`；
+  - `source script.sh` → `$0` 是调用它的 shell，不是被 source 的脚本；此时要用 `${BASH_SOURCE[0]}`；
+  - 通过 PATH/符号链接调用时也可能不是真实文件位置。
+
+因此，把脚本复制到 `experiment_dir/.orchestrator/` 并让 `command` 指向副本后：
+
+- `cwd` 可以仍然是你配置的启动目录；
+- 但 `$0` 已经变成副本路径；
+- 如果脚本用 `dirname "$0"` / `${BASH_SOURCE[0]}` 去找**同级资源**（helper.sh、模板、python 文件），会从 `.orchestrator/` 找，找不到。
+
+三种处理方式：
+
+1. **原地运行原脚本**（最稳）：不复制，靠运行期间不改脚本保证一致性；`cwd` 保持配置。
+2. **复制脚本 + 同级资源**到 `.orchestrator/`，或让脚本用 `PIPELINE_HOME`/绝对路径/`ORCH_EXPERIMENT_DIR` 定位资源。
+3. 不要把 `cwd` 设成 `.orchestrator` 来“修复” `$0`：`cwd` 不会改变 argv[0]，只会改变相对路径基准。
+
+原因：`$0` 是 shell 语义，不是编排器能控制的；Runner 只负责 `Popen(cwd=...)` 和注入环境变量，不会复制/改写脚本，也无法知道脚本依赖哪些同级资源。复制脚本只能解决“运行期间原脚本被修改”，不能解决 `$0` 路径变化；两者要分开处理。
+
+诊断方法：在脚本开头加一行：
+
+```bash
+echo "cwd=$(pwd) argv0=$0 bash_source=${BASH_SOURCE[0]:-}"
+```
+
+## 不要做
+
+- 不要覆盖 `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES`；
+- 不要把业务产物写到启动目录或 `workdir` 以外的随意位置；
+- 不要让流水线 daemon/nohup 逃逸根进程；
+- 不要手改 `state.json`、`index.jsonl`、Optuna SQLite；
+- 不要在同一 study root 同时跑两个 dispatcher。

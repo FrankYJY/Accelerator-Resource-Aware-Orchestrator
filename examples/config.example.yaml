@@ -7,7 +7,13 @@
 # - 枚举字段在注释里列出了全部可选值。
 # - 数值范围是配置契约；orchestrator.config.validate() 会检查大部分枚举/范围。
 
-# 实验根目录：任务、监控、SQLite、日志、state.json 都在它下面。
+# 相对路径基准。null = 本配置文件所在目录；相对路径按配置文件目录解析；
+# 绝对路径原样使用。experiment_root / source.sys_path / task cwd 都受它影响。
+base_dir: null
+
+# 实验根目录：study 根；optuna.db、state/system/index、logs、tasks/ 都在它下面。
+# 相对路径按 base_dir 解析。同一 experiment_root 同时只允许一个 core；
+# 启动会检查 orchestrator/active_run.json，发现活跃 dispatcher 会报错退出。
 experiment_root: ../runs/demo
 
 study:
@@ -89,9 +95,12 @@ predictor:
   # 族级估计的安全系数；取值 >= 1.0；建议 1.1~1.3。
   safety_factor: 1.15
 
-# 目标实验数；null = 一直跑到 Ctrl+C / source 结束（不推荐无上限）。
+# 目标模式：target_trials（整个 study 累计）和 increment_trials（本次增量）
+# 最多只能有一个非 null；两个都为 null = 无上限（启动 warning，Ctrl+C 一次
+# 或写 <experiment_root>/orchestrator/stop 手动停）。
 # 取值：>= 1 或 null。
-target_trials: 6
+target_trials: null
+increment_trials: 6
 # 枚举：completed_running | asked。
 # completed_running：completed + 实际运行中 >= target 时停止提问；跳过不计，允许略超/略少。
 # asked：已提问数 >= target 时停止；跳过/失败也占预算。
@@ -100,6 +109,9 @@ count_mode: completed_running
 max_asked: null
 # 队列最多提前生成多少个任务；取值 >= 1。
 max_pending: 2
+# 两次任务启动之间的全局最小间隔（秒）；取值 >= 0；0 = 不限制。
+# 用于错开启动高峰（数据加载/CUDA context/内存尖峰）；会降低吞吐。
+min_start_interval_s: 0.0
 # state.json 写入间隔（秒）；取值 > 0。
 state_write_interval_s: 1.0
 

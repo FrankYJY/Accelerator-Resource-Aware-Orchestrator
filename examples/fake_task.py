@@ -12,6 +12,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Fake pipeline task for orchestrator smoke tests")
     parser.add_argument("--config", required=True)
     parser.add_argument("--result", default=os.environ.get("ORCH_RESULT_PATH"))
+    parser.add_argument("--experiment-dir", default=os.environ.get("ORCH_EXPERIMENT_DIR"))
     args = parser.parse_args(argv)
 
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
@@ -29,6 +30,18 @@ def main(argv: list[str] | None = None) -> int:
         buf[offset] = 1
 
     time.sleep(max(0.0, sleep_s))
+
+    # Demo: business output goes to the task experiment dir, not the launch cwd.
+    experiment_dir = Path(
+        args.experiment_dir
+        or os.environ.get("ORCH_EXPERIMENT_DIR")
+        or os.environ.get("ORCH_WORKDIR", ".")
+    )
+    experiment_dir.mkdir(parents=True, exist_ok=True)
+    (experiment_dir / "fake_output.txt").write_text(
+        f"task={os.environ.get('ORCH_TASK_ID')} score={score}\n",
+        encoding="utf-8",
+    )
 
     payload = {"status": "ok", "objectives": [score]}
     code = 0

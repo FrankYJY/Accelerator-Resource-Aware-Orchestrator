@@ -27,6 +27,10 @@
 | SQLite `database is locked` | 是否多个 core / 多个写者 | 单 dispatcher；WAL；不要多写者；见 §2.8 |
 | study direction 不匹配 | `core.log` / Optuna 报错 | 同名 study 已存在且方向不同；换名字或慎重处理旧 study |
 | `build_task` 异常后不再生成 | `core.log` 的 traceback | 适配器 bug；当前会停止生成；见 §2.9 |
+| 任务启动很慢/吞吐低 | `state.scheduler.min_start_interval_s` | 启动间隔设置过大；见 §2.17 |
+| 启动报 `another dispatcher appears...` | `orchestrator/active_run.json` | 已有 active core；见 §2.18 |
+| 启动报 `task experiment directory already exists` | study root / trial id | study root 复用/重置；见 §2.19 |
+| 目标模式报错 | `target_trials` / `increment_trials` | 两个都非 null；见 §2.20 |
 | 目标数明显偏少/偏多 | `state.json` 的 `counts`、`count_mode` | 失败/跳过/在飞；`completed_running` 语义；见 §2.10 |
 | 大量任务 `skipped_never_fits` | `index.jsonl` 的 `estimate` | 预测默认值/历史估计超过设备容量；见 §2.11 |
 | 磁盘满 | `du -sh <EXPERIMENT_ROOT>` | `runs/` 增长；采样/日志保留；见 §2.12 |
@@ -183,9 +187,53 @@ python -m pip install -e /path/to/your_project
 - launcher 的 `Ctrl+C` 会写 stop 文件并等待 core；超时后才 terminate；
 - 强杀 core 会留下 RUNNING trial 和可能的子进程。
 
-### 2.17 Launcher 起来后很快退出
+### 2.17 任务启动被节流
 
-如果 `target_trials` 很小、任务很短，core 可能在面板完成启动前就结束，launcher 会按设计收掉面板。这是正常行为；长实验不会。要验证面板，让 core 跑久一点或用 `--only-panels` 指向已有实验根目录。
+- `min_start_interval_s` 是**全局**最小启动间隔；0 表示不限制；
+- 看 `state.json` 的 `scheduler.last_start_ts` / `next_start_ts` / `start_gate_blocked`；
+- 设置过大会拉长冷启动、降低吞吐；确认不需要错峰后调小/设 0；
+- 它不影响任务内部执行时间，只影响调度器下一次 `_start_task` 的时间。
+
+### 2.18 Active-run 检测报错
+
+启动时如果看到：
+
+```text
+another dispatcher appears to be running on this study root ...
+```
+
+说明 `<experiment_root>/orchestrator/active_run.json` 的 PID 还活着、心跳还新鲜。
+
+- 先去对应机器确认那个 dispatcher 是否真的在跑；
+- 在跑：不要再启动第二个，等它结束或停掉它；
+- 确认是残留/卡死：PID 活着但心跳过期，默认会拒绝；确认无风险后加 `--force` 接管；
+- 接管会把 study 里旧 `RUNNING` trial 标 `FAIL`。
+
+不要手删活跃进程的 marker；那会绕过检测、造成双写。
+
+### 2.19 `task experiment directory already exists`
+
+任务目录是 `<experiment_root>/tasks/trial-XXXXXX`，用 `exist_ok=False` 创建。
+
+常见原因：
+
+- 不同 study 共用同一个 `experiment_root`；
+- study 被删除/重置后 trial 号从 0 重新开始；
+- 旧目录没有清理。
+
+处理：一个 study 一个 root；需要重跑就换新 root，或确认旧数据可清理后再处理。不要直接覆盖旧任务目录。
+
+### 2.20 目标模式配置
+
+- `target_trials`：整个 study 累计目标；
+- `increment_trials`：本次 dispatcher 增量目标；
+- **最多一个非 null**；两个都非 null 会校验失败；
+- 两个都为 null = 无上限：启动打 warning，`Ctrl+C` 一次或 stop 文件结束；
+- `count_mode` 与目标模式正交：`completed_running` 只数成功/在飞，`asked` 连跳过/失败也数。
+
+### 2.21 Launcher 起来后很快退出
+
+如果 `target_trials`/`increment_trials` 很小、任务很短，core 可能在面板完成启动前就结束，launcher 会按设计收掉面板。这是正常行为；长实验不会。要验证面板，让 core 跑久一点或用 `--only-panels` 指向已有实验根目录。
 
 ## 3. 什么时候停下来升级问题
 

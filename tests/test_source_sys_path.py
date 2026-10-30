@@ -18,13 +18,14 @@ from orchestrator.types import TaskSpec
 def suggest(trial):
     return {"x": trial.suggest_int("x", 0, 1)}
 
-def build_task(*, trial_number, params, task_id, workdir, config_path):
+def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config_path):
     return TaskSpec(
         task_id=task_id,
         trial_id=str(trial_number),
         family="tmp",
         command=["true"],
         workdir=workdir,
+        experiment_dir=experiment_dir,
         config=dict(params),
     )
 """,

@@ -15,7 +15,7 @@ def suggest(trial) -> dict:
     }
 
 
-def build_task(*, trial_number, params, task_id, workdir, config_path) -> TaskSpec:
+def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config_path) -> TaskSpec:
     script = Path(__file__).resolve().parent / "fake_task.py"
     result_path = Path(workdir) / "result.json"
     return TaskSpec(
@@ -27,11 +27,14 @@ def build_task(*, trial_number, params, task_id, workdir, config_path) -> TaskSp
             str(script),
             "--config",
             str(config_path),
+            "--experiment-dir",
+            str(experiment_dir),
             "--result",
             str(result_path),
         ],
         workdir=Path(workdir),
-        # cwd=Path(__file__).resolve().parent.parent,  # 需要时指定执行目录；省略则用 workdir
+        experiment_dir=Path(experiment_dir),
+        # cwd=Path(__file__).resolve().parent.parent,  # 需要时指定执行目录；省略则用 base_dir
         config=dict(params),
         result_path=result_path,
         timeout_s=120.0,

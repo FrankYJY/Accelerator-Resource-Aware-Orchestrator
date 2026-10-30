@@ -46,6 +46,7 @@ class Runner:
         result_queue: "queue.Queue[TaskResult]",
         gpu: GpuBackend | None = None,
         config_hash: str = "",
+        base_dir: Path | None = None,
     ) -> None:
         self.spec = spec
         self.device = device
@@ -54,6 +55,7 @@ class Runner:
         self.result_queue = result_queue
         self.gpu = gpu
         self.config_hash = config_hash
+        self.base_dir = base_dir
         self.thread: threading.Thread | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.monitor: TaskMonitor | None = None
@@ -113,9 +115,10 @@ class Runner:
     def _run(self) -> TaskResult:
         self.started_at = time.time()
         workdir = ensure_dir(self.spec.workdir)
-        run_cwd = Path(self.spec.cwd) if self.spec.cwd is not None else workdir
+        base_dir = Path(self.base_dir) if self.base_dir is not None else workdir
+        run_cwd = Path(self.spec.cwd) if self.spec.cwd is not None else base_dir
         if not run_cwd.is_absolute():
-            run_cwd = workdir / run_cwd
+            run_cwd = base_dir / run_cwd
         log_dir = ensure_dir(workdir / "logs")
         stdout_path = log_dir / "stdout.log"
         stderr_path = log_dir / "stderr.log"
@@ -139,6 +142,7 @@ class Runner:
         env["ORCH_TASK_ID"] = self.spec.task_id
         env["ORCH_TRIAL_ID"] = str(self.spec.trial_id) if self.spec.trial_id is not None else ""
         env["ORCH_WORKDIR"] = str(workdir)
+        env["ORCH_EXPERIMENT_DIR"] = str(self.spec.experiment_dir or workdir)
         env["ORCH_CWD"] = str(run_cwd)
         env["ORCH_RESULT_PATH"] = str(result_path)
         env["ORCH_DEVICE_ID"] = self.device.device_id

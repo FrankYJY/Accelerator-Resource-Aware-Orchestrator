@@ -50,6 +50,50 @@ def test_invalid_reserve_ratio(tmp_path: Path) -> None:
         cfg.validate()
 
 
+def test_target_and_increment_are_mutually_exclusive(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        target_trials=10,
+        increment_trials=5,
+    )
+    with pytest.raises(ValueError, match="only one of"):
+        cfg.validate()
+
+
+def test_both_targets_null_is_unbounded(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(experiment_root=tmp_path)
+    cfg.validate()
+    assert cfg.target_trials is None
+    assert cfg.increment_trials is None
+
+
+def test_base_dir_resolves_relative_paths(tmp_path: Path) -> None:
+    base = tmp_path / "workspace"
+    base.mkdir()
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(
+        """
+base_dir: ./workspace
+experiment_root: ./exp
+source:
+  module: adapter_pkg.adapter
+  sys_path:
+    - ./libs
+""",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+    assert cfg.base_dir == base.resolve()
+    assert cfg.experiment_root == (base / "exp").resolve()
+    assert cfg.source.sys_path == [str((base / "libs").resolve())]
+
+
+def test_invalid_min_start_interval(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(experiment_root=tmp_path, min_start_interval_s=-0.1)
+    with pytest.raises(ValueError, match="min_start_interval"):
+        cfg.validate()
+
+
 def test_invalid_direction(tmp_path: Path) -> None:
     cfg = OrchestratorConfig(
         experiment_root=tmp_path,

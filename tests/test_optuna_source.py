@@ -26,6 +26,10 @@ def test_ask_and_tell(tmp_path: Path) -> None:
     assert spec is not None
     assert spec.command
     assert spec.trial_id == "0"
+    assert spec.experiment_dir is not None
+    assert spec.experiment_dir.parent.name == "tasks"
+    assert spec.workdir.name == ".orchestrator"
+    assert spec.workdir == spec.experiment_dir / ".orchestrator"
     result = TaskResult(
         task_id=spec.task_id,
         status=TaskStatus.SUCCEEDED,
@@ -48,4 +52,22 @@ def test_ask_and_tell(tmp_path: Path) -> None:
         )
     )
     assert source.study.trials[1].state.name == "PRUNED"
+    source.close()
+
+
+def test_fail_running_trials(tmp_path: Path) -> None:
+    source = OptunaTaskSource(
+        study_config=StudyConfig(
+            storage=_storage(tmp_path),
+            name="stale",
+            direction="maximize",
+        ),
+        source_config=SourceConfig(module="examples.fake_search", family="fake"),
+        experiment_root=tmp_path / "exp",
+    )
+    first = source.ask()
+    second = source.ask()
+    assert first is not None and second is not None
+    assert source.fail_running_trials() == 2
+    assert all(t.state.name == "FAIL" for t in source.study.trials)
     source.close()

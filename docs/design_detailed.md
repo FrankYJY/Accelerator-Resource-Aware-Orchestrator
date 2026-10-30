@@ -40,12 +40,15 @@ TaskSource (Optuna) ──ask/tell──> Dispatcher ──spawn──> Runner �
 ### 3.1 TaskSpec
 
 - `command: list[str]`：直接 argv，sh 或 python 一视同仁；不做进程内函数调用。
-- `workdir`：任务独立输出目录；配置、结果、监控都放里面。
-- `cwd`：可选，子进程实际执行目录（Popen cwd）。脚本要求"先 cd 到某目录再运行"时用它；省略则等于 `workdir`，相对值按 `workdir` 解析。输出/监控仍写 `workdir`。
+- `workdir`：task_dir（`.orchestrator/`）；配置、result、监控、日志都放里面。
+- `experiment_dir`：任务实验文件夹（`tasks/trial-XXXXXX/`）；bash 的业务产物只写这里。
+- `cwd`：可选，子进程实际执行目录（Popen cwd）。省略时用 `base_dir`；相对值按 `base_dir` 解析。
+- `base_dir`：配置级相对路径基准；null = 配置文件目录；相对 = 配置文件目录；绝对原样。
+- `cwd` 只是 `Popen(cwd=...)`；复制脚本会改变 `$0`（argv[0]），Runner 不修复、也不感知脚本同级资源；需要调用者自己处理。
 - 兼容旧写法：`command=["bash", "-lc", "cd <dir> && bash <script> ..."]`；保留作参考，新代码优先用 `cwd`。
-- `config`：超参数字典（adapter 已写一份到 workdir）。
-- `env`：任务额外环境变量。
-- `result_path`：约定 `workdir/result.json`。
+- `config`：超参数字典（adapter 已写一份到 `workdir`）。
+- `env`：任务额外环境变量；Runner 会注入 `ORCH_EXPERIMENT_DIR`、`ORCH_WORKDIR`、`ORCH_RESULT_PATH`、`ORCH_CWD`。
+- `result_path`：约定 `workdir/result.json`（即 `<experiment_dir>/.orchestrator/result.json`）。
 - `trial_id`、`family`：元数据；当前单族。
 - `timeout_s`：可选，超时由 Runner 杀树。
 
@@ -150,16 +153,33 @@ host 内存：
 
 Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped`，**不直接用 Optuna 的 RUNNING**：`study.ask()` 一调用 trial 就是 RUNNING，排队中的 trial 会污染计数。
 
-两种模式：
+目标模式（最多一个非 null）：
 
-- `completed_running`：`completed + actually_running ≥ N` 停止提问；跳过不计；在飞任务导致略超。
-- `asked`：`asked ≥ N` 停止；跳过/失败占预算，完成数可能不足 N。
+- `target_trials`：整个 study 的累计目标；启动时从 storage 取 baseline（`completed_running` 用 COMPLETE 数，`asked` 用总 trial 数）。
+- `increment_trials`：本次 dispatcher 的增量目标。
+- 两个都 null：无上限；启动打 warning，提示 `Ctrl+C` 一次或写 `<root>/orchestrator/stop` 手动结束。
+
+统计策略 `count_mode` 与目标模式正交：
+
+- `completed_running`：只数 COMPLETE + 实际 running；跳过/失败不计。
+- `asked`：asked/总 trial 数，包含跳过/失败。
 
 另有 `max_asked` 安全阀，防止大量不可行配置导致 study 不收敛。
 
-已知简化：停止时在飞/排队任务可能让最终完成数略少或略多；不做补偿重试，先记录。`max_pending` 限制排队深度，避免大量 RUNNING 空挂。
+已知简化：停止时在飞/排队任务可能让最终完成数略少或略多；不做补偿重试。`max_pending` 限制排队深度，避免大量 RUNNING 空挂。
 
-### 4.5 失败处理
+续跑：加载已有 study；获得 active-run 租约后把旧 RUNNING 标 FAIL；队列/在飞任务不恢复。
+
+### 4.5 启动节流
+
+- 配置 `min_start_interval_s`：两次任务启动之间的**全局**最小间隔，0 = 关闭（默认）。
+- 作用点：冷启动、队首、回填的每次 `_start_task` 之前；`state.json` 的 `scheduler.last_start_ts` / `next_start_ts` / `start_gate_blocked` 可观察。
+- 目的：错开启动高峰（数据加载、CUDA context、host 内存尖峰），避免同时启动把资源打到瞬时上限。
+- 代价：吞吐下降；冷启动阶段会被拉长。默认 0，不改变现有行为。
+- 当前是全局间隔，不区分设备；未来如需“每卡独立间隔”再扩展。
+- 否定方案：把 delay 写进任务内部（不影响调度器，无法控制真实启动节奏）；用 `monitor.interval_s` 代替（它只是采样间隔）。
+
+### 4.6 失败处理
 
 - 失败/跳过都写 `TaskResult`，记录 `error_type`、退出码、日志路径、资源轨迹。
 - Predictor 把失败当删失样本（需求 ≥ 实际/估计），Optuna 目标不收录失败值。
@@ -189,10 +209,14 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 ### 6.2 数据布局
 
 ```
-<task_output>/resource_monitor/
-    meta.json
-    samples.jsonl
-    summary.json
+<task_dir = <experiment_root>/tasks/<task_id>/.orchestrator>/
+    config.json
+    result.json
+    logs/
+    resource_monitor/
+        meta.json
+        samples.jsonl
+        summary.json
 
 <experiment_root>/resource_monitor/
     system.jsonl
@@ -201,6 +225,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 <experiment_root>/orchestrator/
     state.json
     decisions.jsonl
+    active_run.json
 ```
 
 - `meta.json`：task/trial id、family、config hash、device uuid、start/end、status、error_type。
@@ -230,6 +255,8 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - 一个 study = 一个目标 + 一个参数空间 = 当前一个流水线族。
 - 单 Dispatcher 用 `study.ask()` / `study.tell()`；Runner 子进程是并行单位；不再用多个 Optuna worker。
 - 状态映射：成功 → `COMPLETE`；跳过/取消 → `PRUNED`；失败 → `FAIL`。
+- 目标模式：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限。
+- Active-run：启动前 acquire `<experiment_root>/orchestrator/active_run.json` 租约；发现活跃 dispatcher 直接报错退出；stale 接管后把旧 RUNNING 标 FAIL；PID 活着但心跳过期默认拒绝，`--force` 才接管。
 - 配置文件由适配器写 `workdir/config.{json|yaml}`（`source.config_format`，默认 json），再调用 `build_task`；任务入口只拿路径。
 - `trial.set_user_attr("queue_state", ...)` 标注 `asked/queued/running`，弥补 Dashboard 把排队也显示成 RUNNING 的问题。
 - SQLite：WAL + `busy_timeout`；单写者；监控数据独立文件。
@@ -239,6 +266,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 ## 8. 存储
 
 - Optuna：SQLite（单 dispatcher 单写者）；WAL 允许 Dashboard 并发读。
+- 布局：`<experiment_root>/{optuna.db,state.json,system.jsonl,index.jsonl,logs/,tasks/trial-XXXXXX/.orchestrator/}`。
 - 监控：JSONL/JSON 文件；任务数据跟任务目录走；汇总靠 index + 扫描任务目录。
 - 分析：需要时离线导入 DuckDB/Parquet；不在线多进程写 DuckDB。
 - 未来多 dispatcher/多机：PostgreSQL/MySQL。
@@ -255,7 +283,8 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 
 ## 10. 启动与生命周期
 
-- 核心：`python -m orchestrator.run --config <exp>`；Dispatcher 内部起 SystemMonitor、Runner 子进程。
+- 核心：`python -m orchestrator.run --config <exp>`；启动时先 acquire active-run 租约，再创建/加载 study；Dispatcher 内部起 SystemMonitor、Runner 子进程。
+- 活跃检测：另一个 dispatcher 正在写同一 study root 时直接报错退出；stale 租约接管；`--force` 用于 PID 活着但心跳过期的场景。
 - 单服务：资源面板、HPO 面板各自命令，可独立启动。
 - 一键启动器：`python -m orchestrator.launch --config <exp>`；顺序 core → 就绪 → 面板；前台 supervisor；Ctrl+C 先停面板再停 core；core 退出则停面板；面板失败只告警；日志写 `<root>/logs/`。
 - `--no-panels` / `--only-panels` 拆分；`--detach` + PID 文件后续可选。
@@ -326,10 +355,11 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - `orchestrator/runner`：子进程、单次设备 env、进程树清理、超时、result.json、host 看门狗接口。
 - `orchestrator/monitor`：psutil 进程树采样、NVML（可选）、SystemMonitor、JSONL/summary/index/state。
 - `orchestrator/predictor`：配置/族历史、分位数、失败删失。
-- `orchestrator/sources/optuna_source.py`：单 dispatcher ask/tell、SQLite WAL、trial user attrs。
+- `orchestrator/sources/optuna_source.py`：单 dispatcher ask/tell、SQLite WAL、trial user attrs、累计 baseline、旧 RUNNING 标 FAIL。
+- `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、21 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、31 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

@@ -9,13 +9,21 @@ from ..types import TaskResult, TaskSpec
 class FakeTaskSource:
     """Deterministic source for tests and offline smoke runs."""
 
-    def __init__(self, specs: Iterable[TaskSpec]) -> None:
+    def __init__(
+        self,
+        specs: Iterable[TaskSpec],
+        *,
+        baseline_completed: int = 0,
+        baseline_asked: int = 0,
+    ) -> None:
         self._queue: queue.Queue[TaskSpec | None] = queue.Queue()
         for spec in specs:
             self._queue.put(spec)
         self.told: list[TaskResult] = []
         self.states: dict[str, str] = {}
         self.asked = 0
+        self.baseline_completed = baseline_completed
+        self.baseline_asked = baseline_asked
 
     def ask(self) -> TaskSpec | None:
         try:
@@ -31,6 +39,12 @@ class FakeTaskSource:
 
     def update_state(self, task_id: str, state: str) -> None:
         self.states[task_id] = state
+
+    def cumulative_baseline(self, count_mode: str) -> int:
+        return self.baseline_asked if count_mode == "asked" else self.baseline_completed
+
+    def fail_running_trials(self) -> int:
+        return 0
 
     def close(self) -> None:
         return None

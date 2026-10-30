@@ -99,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--no-panels", action="store_true", help="start only the core")
     parser.add_argument("--only-panels", action="store_true", help="start only dashboards")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="pass --force to the core to take over a stale live-PID active-run marker",
+    )
     args = parser.parse_args(argv)
 
     config = load_config(args.config)
@@ -113,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.only_panels:
             core_cmd = [sys.executable, "-m", "orchestrator.run", "--config", str(Path(args.config).resolve())]
+            if args.force:
+                core_cmd.append("--force")
             core, h = _spawn(core_cmd, config.logs_root / "core.log")
             handles.append(h)
             if not _wait_core_ready(config, core):

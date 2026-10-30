@@ -42,6 +42,7 @@ python -m orchestrator.launch --no-panels --config examples/config.example.yaml
 - 删除 `runs/`、`*.db`、`*.db-wal`、`*.db-shm` 或任何实验数据；
 - 杀不是本会话创建的任务/进程；
 - 修改正在运行的实验配置、study DB、`state.json`、`index.jsonl`；
+- 使用 `--force` 接管 active-run 标记（先确认标记对应进程真的不是活跃运行）；
 - 把面板/端口暴露到公网或加/改鉴权；
 - 安装/升级系统级依赖、修改用户环境；
 - 大范围重构或改需求/设计语义（先讨论）。
@@ -60,7 +61,8 @@ python -m orchestrator.launch --no-panels --config examples/config.example.yaml
 
 - `state.json`：`mode`、`counts`、`watchdog.below_hard`、`queue`/`running`；
 - `index.jsonl`：`failed` / `vram_oom` / `host_oom_guard` / `timeout` / `skipped_never_fits`；
-- `core.log`：traceback、import 错误、SQLite 错误；
+- `core.log`：traceback、import 错误、SQLite 错误、active-run 拒绝；
+- `orchestrator/active_run.json`：是否有另一个 dispatcher 心跳；
 - 任务 `logs/stderr.log`：真实报错；
 - 面板：`/api/overview` 是否 200；HPO 面板是否可达；
 - 环境：`nvidia-smi`/NVML 是否可用，host available 是否低于 reserve。
@@ -73,6 +75,7 @@ python -m orchestrator.launch --no-panels --config examples/config.example.yaml
 - 缺少依赖/权限/访问；
 - 可能删除/覆盖实验数据或 study DB；
 - 发现密钥、凭据、个人信息；
+- 另一个 dispatcher 正在同一个 study root 运行（active-run 检测报错）；
 - 需要发布/推送/对外暴露；
 - 需要许可证/第三方归属决定；
 - 文档没有明确读者/任务；

@@ -10,7 +10,9 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - FIFO + 队首预留不变量，大任务不会因小任务插队饿死。
 - 冷启动 K=3/卡，之后按历史分位数准入。
 - Runner 子进程 + 单次设备可见性 env + 进程树清理 + host 内存看门狗。
-- 每任务监控（`resource_monitor/`）与整机监控；SQLite（WAL）存 Optuna。
+- 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；SQLite（WAL）存 Optuna。
+- 目标支持 study 累计 `target_trials`、本次增量 `increment_trials`、或两者都 null 的无上限模式。
+- 同一 study root 有 active-run 心跳检测；续跑自动标旧 RUNNING 为 FAIL。
 - 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
 
 ## 文档
@@ -21,6 +23,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 | [docs/INSTALL.md](docs/INSTALL.md) | 安装、配置、验证、移动、卸载 |
 | [docs/HUMAN_USAGE.md](docs/HUMAN_USAGE.md) | 启动、观察、停止、恢复 |
 | [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md) | 外部任务/流水线接入 |
+| [examples/README.md](examples/README.md) | 最小接入模板与清单（含 Python/bash 流水线模板） |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 故障诊断与恢复 |
 | [docs/design.md](docs/design.md) / [design_detailed.md](docs/design_detailed.md) | 设计决策与详细理由 |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | 已验证命令、结果、未验证项 |
@@ -47,7 +50,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 21 passed
+python -m pytest -q          # 期望 31 passed
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -60,18 +63,25 @@ python -m orchestrator.run --config examples/config.example.yaml
 def suggest(trial) -> dict:
     return {"lr": trial.suggest_float("lr", 1e-5, 1e-2, log=True)}
 
-def build_task(*, trial_number, params, task_id, workdir, config_path):
-    # 直接返回 argv；sh / python 都是子进程，不包 wrapper。
+def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config_path):
+    # workdir       = task_dir：config/result/monitor/logs（编排器元数据）
+    # experiment_dir= 任务实验文件夹：bash 只写这里
+    result_path = Path(workdir) / "result.json"
     return TaskSpec(
         task_id=task_id,
         trial_id=str(trial_number),
         family="my-pipeline",
-        command=["bash", "/abs/path/pipeline.sh", "--config", str(config_path),
-                 "--result", str(Path(workdir) / "result.json")],
-        workdir=workdir,          # 输出/监控/result 的目录
-        cwd="/abs/path/to/repo",  # 子进程实际工作目录；省略则用 workdir
+        command=[
+            "bash", "/abs/path/pipeline.sh",
+            "--config", str(config_path),
+            "--experiment-dir", str(experiment_dir),
+            "--result", str(result_path),
+        ],
+        workdir=workdir,
+        experiment_dir=experiment_dir,
+        cwd="/abs/path/to/repo",  # 子进程工作目录；省略则用 base_dir
         config=params,
-        result_path=Path(workdir) / "result.json",
+        result_path=result_path,
     )
 
     # 旧写法（不使用 cwd，仅作参考）：把 cd 和脚本拼成一条 shell 命令。
@@ -87,6 +97,7 @@ def build_task(*, trial_number, params, task_id, workdir, config_path):
     #         f"--config {config_path} --result {result_path}",
     #     ],
     #     workdir=workdir,
+    #     experiment_dir=experiment_dir,
     #     config=params,
     #     result_path=result_path,
     # )
@@ -95,7 +106,7 @@ def build_task(*, trial_number, params, task_id, workdir, config_path):
 - 适配器在调用 `build_task` 前写 `config.{json|yaml}`（`source.config_format`，默认 json）。
 - `source.module` 是点号模块名，不是文件路径。单文件 `orch_adapter.py` → `module: orch_adapter` + `sys_path: ["/path/to/dir"]`；包 `pkg/adapter.py` → `module: pkg.adapter` + `sys_path: ["/path/to/parent"]`。`sys_path` 的相对路径按配置文件目录解析；只有核心进程 import 它，任务子进程不 import。
 - 设备由 Runner 通过 `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` 设置一次；命令里不要再传物理卡号。
-- `workdir` 是任务输出/监控目录；`cwd` 是 `Popen` 的工作目录，适合"必须先 cd 到某个目录再跑 sh"的脚本。`cwd` 省略时用 `workdir`；相对 `cwd` 按 `workdir` 解析。
+- `workdir` 是 task 元数据目录（config/result/monitor/logs）；`experiment_dir` 是任务实验文件夹（bash 产物）。`cwd` 是 `Popen` 的工作目录，省略时用 `base_dir`；相对 `cwd` 按 `base_dir` 解析。
 - 任务写 `result.json`：`{"status":"ok","objectives":[score]}`；详细契约见 `docs/design_detailed.md`。
 
 ## 目录

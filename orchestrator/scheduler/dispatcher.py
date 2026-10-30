@@ -95,10 +95,22 @@ class Dispatcher:
         self.post_head_vram: dict[str, int] = {d.device_id: 0 for d in self.devices}
         self.post_head_host = 0
 
+        if config.target_trials is not None:
+            self.target_mode = "cumulative"
+            baseline_fn = getattr(source, "cumulative_baseline", None)
+            self.cumulative_baseline = int(baseline_fn(config.count_mode)) if baseline_fn else 0
+        elif config.increment_trials is not None:
+            self.target_mode = "increment"
+            self.cumulative_baseline = 0
+        else:
+            self.target_mode = "unbounded"
+            self.cumulative_baseline = 0
+
         self.mode = "cold_start" if self.cold_start_active else "running"
         self.finished = False
         self.started_at = now()
         self._last_state_write = 0.0
+        self._last_start_ts = 0.0
         self._last_watchdog_check = 0.0
         self._below_hard = 0
         self._last_kill = 0.0
@@ -129,6 +141,12 @@ class Dispatcher:
             flush_every_samples=self.config.monitor.flush_every_samples,
         )
         self._system_monitor.start()
+        if self.target_mode == "unbounded":
+            logger.warning(
+                "No target_trials/increment_trials set; running unbounded. "
+                "Press Ctrl+C once to stop gracefully, or create %s",
+                self._stop_file,
+            )
         self._write_state()
         logger.info(
             "Dispatcher started: root=%s devices=%s cold_start=%s reserve=%s",
@@ -160,13 +178,17 @@ class Dispatcher:
 
     # ------------------------------------------------------------------
     def _target_reached(self) -> bool:
-        target = self.config.target_trials
-        if target is None:
+        if self.target_mode == "unbounded":
             return False
-        target = int(target)
+        if self.target_mode == "cumulative":
+            target = int(self.config.target_trials or 0)
+            if self.config.count_mode == "asked":
+                return self.cumulative_baseline + self.counts.asked >= target
+            return self.cumulative_baseline + self.counts.completed + self.counts.running >= target
+        increment = int(self.config.increment_trials or 0)
         if self.config.count_mode == "asked":
-            return self.counts.asked >= target
-        return (self.counts.completed + self.counts.running) >= target
+            return self.counts.asked >= increment
+        return self.counts.completed + self.counts.running >= increment
 
     def _is_done(self) -> bool:
         if self.stop_event.is_set():
@@ -260,6 +282,13 @@ class Dispatcher:
             for rt in self.running.values()
         ]
 
+    def _can_start_now(self) -> bool:
+        """Global start gate: at least min_start_interval_s between starts."""
+        interval = float(self.config.min_start_interval_s)
+        if interval <= 0:
+            return True
+        return (time.time() - self._last_start_ts) >= interval
+
     def _schedule(self) -> None:
         if self.cold_start_active:
             self._schedule_cold_start()
@@ -280,6 +309,8 @@ class Dispatcher:
         for device in self.devices:
             if self.cold_start_remaining <= 0 or not self.queue:
                 break
+            if not self._can_start_now():
+                break
             if device.device_id in busy:
                 continue
             if self.admission.host_available_bytes < self.host_reserve_bytes:
@@ -296,6 +327,8 @@ class Dispatcher:
 
         # 1) Admit the FIFO head as long as it fits now.
         while self.queue:
+            if not self._can_start_now():
+                return
             head = self.queue[0]
             if self.admission.never_fits(head.estimate.demand):
                 self.queue.pop(0)
@@ -316,10 +349,14 @@ class Dispatcher:
 
         # 2) Conservative backfill while the head waits. Only admit a later
         #    task if the head can still eventually fit somewhere.
+        if not self._can_start_now():
+            return
         head = self.queue[0]
         allocations = self._allocations()
         i = 1
         while i < len(self.queue):
+            if not self._can_start_now():
+                break
             pending = self.queue[i]
             if self.admission.never_fits(pending.estimate.demand):
                 self.queue.pop(i)
@@ -358,6 +395,7 @@ class Dispatcher:
 
     # ------------------------------------------------------------------
     def _start_task(self, pending: PendingTask, device: DeviceInfo, *, is_post_head: bool) -> None:
+        self._last_start_ts = time.time()
         spec = pending.spec
         spec.device_id = device.device_id
         runner = Runner(
@@ -368,6 +406,7 @@ class Dispatcher:
             result_queue=self.result_queue,
             gpu=self.gpu,
             config_hash=self.predictor.config_hash(spec.config),
+            base_dir=self.config.base_dir or self.config.experiment_root,
         )
         rt = RunningTask(
             spec=spec,
@@ -583,7 +622,10 @@ class Dispatcher:
             ),
             "started_at": self.started_at,
             "counts": self.counts.to_dict(),
+            "target_mode": self.target_mode,
             "target_trials": self.config.target_trials,
+            "increment_trials": self.config.increment_trials,
+            "cumulative_baseline": self.cumulative_baseline,
             "count_mode": self.config.count_mode,
             "max_asked": self.config.max_asked,
             "stop_asking": self.stop_asking,
@@ -622,6 +664,16 @@ class Dispatcher:
                 "last_kill": self._last_kill,
                 "hard_bytes": int(self.host_reserve_bytes * float(self.config.host_mem.hard_ratio)),
                 "reserve_bytes": self.host_reserve_bytes,
+            },
+            "scheduler": {
+                "min_start_interval_s": float(self.config.min_start_interval_s),
+                "last_start_ts": self._last_start_ts or None,
+                "next_start_ts": (
+                    self._last_start_ts + float(self.config.min_start_interval_s)
+                    if self._last_start_ts and float(self.config.min_start_interval_s) > 0
+                    else None
+                ),
+                "start_gate_blocked": not self._can_start_now(),
             },
         }
         return state

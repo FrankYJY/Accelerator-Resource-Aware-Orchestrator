@@ -16,10 +16,16 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 21 passed |
+| `python -m pytest -q` | 31 passed |
+| `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
+| `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
+| `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
+| `test_fail_running_trials` | 通过；旧 RUNNING trial 被标 FAIL |
+| `test_base_dir_resolves_relative_paths` | 通过；base_dir / experiment_root / sys_path 解析正确 |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]` |
-| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`；`counts={asked:7, queued:0, running:0, completed:5, failed:2, skipped:0, cancelled:0}` |
+| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
+| active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
 | `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；core 退出后 launcher 收掉面板；面板日志显示 listening |
 | `GET /` 资源面板 | 200（HTML） |
 | `GET /api/overview` | 200（JSON） |
@@ -29,7 +35,7 @@
 | 停止文件 `<EXPERIMENT_ROOT>/orchestrator/stop` | core 优雅停止；运行中任务 `cancelled`；`mode=done` |
 | `node --check`（仪表盘内嵌 JS） | 语法 OK |
 
-说明：fake 示例 `target_trials=6` 时最终 completed=5、failed=2，是 `completed_running` 计数 + 在飞失败导致的目标偏差，不是异常；语义见 [design.md](./design.md) §5.2 和 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.10。
+说明：fake 示例使用 `increment_trials=6`，最终 completed 可能略少/略多，是 `completed_running` 计数 + 在飞失败导致的目标偏差，不是异常；语义见 [design.md](./design.md) §5.2 和 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.10。
 
 ## 3. 未验证 / 假设
 
@@ -44,6 +50,7 @@
 - 浏览器端资源面板的视觉/交互检查（只验证了 HTTP 与 JS 语法）。
 - Windows 进程树清理的极端情况（daemon、权限拒绝）。
 - 多目标 Optuna、Postgres/MySQL storage。
+- active-run 跨主机场景（当前只验证同机 PID/心跳；hostname 不同主要依赖心跳）。
 - 真实流水线的 result.json / cwd / 环境适配（只跑了 fake task）。
 
 ### 假设

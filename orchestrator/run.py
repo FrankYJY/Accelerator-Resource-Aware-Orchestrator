@@ -6,6 +6,7 @@ import signal
 import sys
 from pathlib import Path
 
+from .active_run import ActiveRunError, ActiveRunLease, HeartbeatThread
 from .config import load_config
 from .monitor.gpu import GpuBackend
 from .predictor.history import HistoryPredictor
@@ -67,49 +68,77 @@ def setup_logging(log_path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the orchestrator core (dispatcher + monitor + runners)")
     parser.add_argument("--config", required=True, help="JSON/YAML experiment config")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="take over a stale active-run marker even if its PID is still alive",
+    )
     args = parser.parse_args(argv)
 
     config = load_config(args.config)
     config.prepare_dirs()
     setup_logging(config.logs_root / "core.log")
 
-    gpu = GpuBackend(enable=config.monitor.enable_gpu)
-    devices = build_devices(config, gpu)
-    logging.getLogger(__name__).info("Devices: %s", [(d.device_id, d.kind, d.total_vram_bytes) for d in devices])
-
-    predictor = HistoryPredictor(config.predictor, config.experiment_root)
-
-    if config.source.kind == "optuna":
-        source = OptunaTaskSource(
-            study_config=config.study,
-            source_config=config.source,
-            experiment_root=config.experiment_root,
-        )
-    else:
-        raise SystemExit(f"unsupported source.kind={config.source.kind!r} (supported: optuna)")
-
-    dispatcher = Dispatcher(
-        config=config,
-        source=source,
-        predictor=predictor,
-        devices=devices,
-        gpu=gpu,
-    )
-
-    def _stop(signum, frame):  # noqa: ARG001
-        logging.getLogger(__name__).info("Signal %s received; requesting stop", signum)
-        dispatcher.request_stop()
-
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            signal.signal(sig, _stop)
-        except (ValueError, OSError):
-            pass
-
+    lease = ActiveRunLease(config.experiment_root, force=args.force)
     try:
+        lease.acquire()
+    except ActiveRunError as exc:
+        logging.getLogger(__name__).error("%s", exc)
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    heartbeat = HeartbeatThread(lease)
+    heartbeat.start()
+    gpu: GpuBackend | None = None
+    try:
+        gpu = GpuBackend(enable=config.monitor.enable_gpu)
+        devices = build_devices(config, gpu)
+        logging.getLogger(__name__).info(
+            "Devices: %s", [(d.device_id, d.kind, d.total_vram_bytes) for d in devices]
+        )
+
+        predictor = HistoryPredictor(config.predictor, config.experiment_root)
+
+        if config.source.kind == "optuna":
+            source = OptunaTaskSource(
+                study_config=config.study,
+                source_config=config.source,
+                experiment_root=config.experiment_root,
+                base_dir=config.base_dir or config.experiment_root,
+            )
+        else:
+            raise SystemExit(f"unsupported source.kind={config.source.kind!r} (supported: optuna)")
+
+        fail_running = getattr(source, "fail_running_trials", None)
+        if fail_running is not None:
+            failed = fail_running()
+            if failed:
+                logging.getLogger(__name__).warning("Marked %s stale RUNNING trial(s) as FAIL", failed)
+
+        dispatcher = Dispatcher(
+            config=config,
+            source=source,
+            predictor=predictor,
+            devices=devices,
+            gpu=gpu,
+        )
+
+        def _stop(signum, frame):  # noqa: ARG001
+            logging.getLogger(__name__).info("Signal %s received; requesting stop", signum)
+            dispatcher.request_stop()
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(sig, _stop)
+            except (ValueError, OSError):
+                pass
+
         dispatcher.run()
     finally:
-        gpu.shutdown()
+        heartbeat.stop()
+        lease.release()
+        if gpu is not None:
+            gpu.shutdown()
     return 0
 
 
