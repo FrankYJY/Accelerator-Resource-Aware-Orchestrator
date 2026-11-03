@@ -45,6 +45,7 @@
 - 先 Optuna，接口可替换；单 study = 单流水线族。
 - 调度器用 `ask/tell`；跳过/失败映射 `PRUNED`/`FAIL`；目标数支持 `completed+running` 与 `asked` 两种统计策略。
 - 续跑加载已有 study 并追加；同一 study root 只允许一个 active dispatcher，启动时检测；旧 RUNNING 自动标 FAIL。
+- 网格模式：有限组合完整尝试 n 遍；固定参数、不经过 TPE；结果仍写 study；默认 ramp（先每卡 1 个再一卡多任务），可选 K 轮冷启动；不可行组合记跳过不强行尝试；续跑按 study user attrs 覆盖。
 - 暂不把失败反馈给生成器；加 `max_asked` 防死循环。
 
 ## 运行与可视化

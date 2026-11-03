@@ -11,12 +11,15 @@ from orchestrator.config import (
     HostMemConfig,
     MonitorConfig,
     OrchestratorConfig,
+    PredictorConfig,
     RunnerConfig,
+    SourceConfig,
     StudyConfig,
 )
 from orchestrator.predictor.history import HistoryPredictor
 from orchestrator.scheduler.dispatcher import Dispatcher
 from orchestrator.sources.fake import FakeTaskSource
+from orchestrator.sources.grid_source import GridTaskSource
 from orchestrator.types import DeviceInfo, TaskSpec
 
 REPO = Path(__file__).resolve().parents[1]
@@ -70,6 +73,166 @@ def test_cold_start_runs_task_with_default_vram_estimate(tmp_path: Path) -> None
     dispatcher.run()
     assert dispatcher.counts.completed == 1
     assert dispatcher.counts.skipped == 0
+
+
+def test_grid_source_runs_with_ramp(tmp_path: Path) -> None:
+    root = tmp_path / "exp_grid_run"
+    db = tmp_path / "grid_run.db"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        base_dir=tmp_path,
+        study=StudyConfig(
+            storage="sqlite:///" + db.as_posix(),
+            name="grid_run",
+            direction="maximize",
+        ),
+        source=SourceConfig(
+            kind="grid",
+            module="examples.fake_grid",
+            grid="grid",
+            build_task="build_task",
+            family="fake",
+            replicates=1,
+        ),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        target_trials=None,
+        increment_trials=None,
+        max_pending=4,
+        state_write_interval_s=0.1,
+    )
+    source = GridTaskSource(
+        study_config=config.study,
+        source_config=config.source,
+        experiment_root=root,
+        base_dir=tmp_path,
+    )
+    cpu0 = DeviceInfo(device_id="cpu0", index=0, name="cpu0", kind="cpu", env_var="")
+    cpu1 = DeviceInfo(device_id="cpu1", index=1, name="cpu1", kind="cpu", env_var="")
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[cpu0, cpu1],
+        gpu=None,
+    )
+    dispatcher.run()
+    assert dispatcher.counts.completed == 3
+    assert source.total_trials == 3
+    assert all(t.state.name == "COMPLETE" for t in source.study.trials)
+    state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+    assert state["target_mode"] == "source"
+    assert state["scheduler"]["ramp_one_per_device"] is True
+    assert state["scheduler"]["ramp_done"] is True
+    source.close()
+
+
+def test_grid_source_uses_cold_start_when_enabled(tmp_path: Path) -> None:
+    root = tmp_path / "exp_grid_cold"
+    db = tmp_path / "grid_cold.db"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        base_dir=tmp_path,
+        study=StudyConfig(
+            storage="sqlite:///" + db.as_posix(),
+            name="grid_cold",
+            direction="maximize",
+        ),
+        source=SourceConfig(
+            kind="grid",
+            module="examples.fake_grid",
+            grid="grid",
+            build_task="build_task",
+            family="fake",
+            replicates=1,
+        ),
+        cold_start=ColdStartConfig(enabled=True, per_device=1),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        target_trials=None,
+        increment_trials=None,
+        max_pending=4,
+        state_write_interval_s=0.1,
+    )
+    source = GridTaskSource(
+        study_config=config.study,
+        source_config=config.source,
+        experiment_root=root,
+        base_dir=tmp_path,
+    )
+    cpu0 = DeviceInfo(device_id="cpu0", index=0, name="cpu0", kind="cpu", env_var="")
+    cpu1 = DeviceInfo(device_id="cpu1", index=1, name="cpu1", kind="cpu", env_var="")
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[cpu0, cpu1],
+        gpu=None,
+    )
+    assert dispatcher.cold_start_active is True
+    assert dispatcher.ramp_one_per_device is False
+    dispatcher.run()
+    assert dispatcher.counts.completed == 3
+    assert all(t.state.name == "COMPLETE" for t in source.study.trials)
+    state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+    assert state["scheduler"]["ramp_one_per_device"] is False
+    assert state["cold_start"]["active"] is False
+    source.close()
+
+
+def test_grid_cold_start_still_skips_never_fits(tmp_path: Path) -> None:
+    """A grid cell that cannot fit on an empty system is PRUNED even during
+    cold start; grid cold start does not force a doomed launch."""
+    root = tmp_path / "exp_grid_cold_skip"
+    db = tmp_path / "grid_cold_skip.db"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        base_dir=tmp_path,
+        study=StudyConfig(
+            storage="sqlite:///" + db.as_posix(),
+            name="grid_cold_skip",
+            direction="maximize",
+        ),
+        source=SourceConfig(
+            kind="grid",
+            module="examples.fake_grid",
+            grid="grid",
+            build_task="build_task",
+            family="fake",
+            replicates=1,
+        ),
+        cold_start=ColdStartConfig(enabled=True, per_device=1),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        predictor=PredictorConfig(default_host_mib=10**9),
+        target_trials=None,
+        increment_trials=None,
+        max_pending=4,
+        state_write_interval_s=0.1,
+    )
+    source = GridTaskSource(
+        study_config=config.study,
+        source_config=config.source,
+        experiment_root=root,
+        base_dir=tmp_path,
+    )
+    cpu = DeviceInfo(device_id="cpu", index=0, name="cpu", kind="cpu", env_var="")
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[cpu],
+        gpu=None,
+    )
+    dispatcher.run()
+    assert dispatcher.counts.skipped == 3
+    assert dispatcher.counts.completed == 0
+    assert all(t.state.name == "PRUNED" for t in source.study.trials)
+    source.close()
 
 
 def test_cumulative_target_uses_study_baseline(tmp_path: Path) -> None:

@@ -31,6 +31,9 @@
 | 启动报 `another dispatcher appears...` | `orchestrator/active_run.json` | 已有 active core；见 §2.18 |
 | 启动报 `task experiment directory already exists` | study root / trial id | study root 复用/重置；见 §2.19 |
 | 目标模式报错 | `target_trials` / `increment_trials` | 两个都非 null；见 §2.20 |
+| 网格报 `grid() returned no combinations` | `source.grid` 函数 | 返回空列表；见 §2.21 |
+| 网格报参数必须 scalar/hashable | `grid()` 返回值 | 网格值不能是 list/dict；见 §2.21 |
+| 网格重开显示 0 个新 trial | study 的 grid user attrs | 所有单元格已覆盖；见 §2.21 |
 | 目标数明显偏少/偏多 | `state.json` 的 `counts`、`count_mode` | 失败/跳过/在飞；`completed_running` 语义；见 §2.10 |
 | 大量任务 `skipped_never_fits` | `index.jsonl` 的 `estimate` | 预测默认值/历史估计超过设备容量；见 §2.11 |
 | 磁盘满 | `du -sh <EXPERIMENT_ROOT>` | `runs/` 增长；采样/日志保留；见 §2.12 |
@@ -231,7 +234,17 @@ another dispatcher appears to be running on this study root ...
 - 两个都为 null = 无上限：启动打 warning，`Ctrl+C` 一次或 stop 文件结束；
 - `count_mode` 与目标模式正交：`completed_running` 只数成功/在飞，`asked` 连跳过/失败也数。
 
-### 2.21 Launcher 起来后很快退出
+### 2.21 网格模式
+
+- `source.kind=grid` 不经过 TPE；没有 “网格之后 TPE” 阶段，这是设计行为。
+- `grid()` 必须返回非空 `list[dict]`；参数值必须是 scalar/hashable（数字、字符串、布尔等），条件参数用显式组合列表。
+- 目标由 `len(grid) × replicates` 决定，`target_trials`/`increment_trials` 留空。
+- 默认 ramp（每卡最多 1 个，不等首轮结束）；`cold_start.enabled=true` 且 `per_device>0` 时优先 K 轮冷启动，可在 `state.json` 的 `cold_start.active` / `scheduler.ramp_one_per_device` 观察。
+- 空系统都放不下的格子记 `PRUNED`/`skipped_never_fits`，算已覆盖；这是“尝试过”的例外，不会强行启动；网格冷启动期间同样如此。
+- 同一 study root 重开时，已终态的格子会跳过；如果全部覆盖，会出现 0 个新 trial，这是正常的。
+- 修改 grid 值后如果和 study 里已有 trial 的分布不兼容，Optuna 会报 “dynamic value space”；换新 study root 或保持 grid 值集合一致。
+
+### 2.22 Launcher 起来后很快退出
 
 如果 `target_trials`/`increment_trials` 很小、任务很短，core 可能在面板完成启动前就结束，launcher 会按设计收掉面板。这是正常行为；长实验不会。要验证面板，让 core 跑久一点或用 `--only-panels` 指向已有实验根目录。
 

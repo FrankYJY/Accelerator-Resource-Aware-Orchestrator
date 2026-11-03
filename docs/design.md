@@ -12,7 +12,7 @@
 - 调度不预测任务时长；时长只记录用于统计。
 - 生成器与执行/资源管理解耦；执行侧不修改任务参数（放置/延迟不算修改）。
 - HPO 先用 Optuna，接口可替换。
-- 冷启动必须存在；冷启动期间所有生成的 trial 都运行。
+- Optuna 模式冷启动必须存在；冷启动期间所有生成的 trial 都运行。网格模式默认 ramp，可选 K 轮冷启动（仍过滤 never_fits）。
 - 数据库先用 SQLite；监控数据不写入 Optuna 库。
 - 设备可见性环境变量由 Runner 设置一次，任务内部不再修改。
 - 失败不污染 Optuna 目标；先只记录，后续再决定是否反馈给生成器。
@@ -71,6 +71,15 @@ Monitor
 - host 内存看门狗在冷启动期间仍然生效（唯一例外）。
 - 阶段 B：预测准入。
 - 当前单族，K 按卡计即可；未来多族时再讨论按族覆盖。
+
+### 3.3 网格模式（source.kind=grid）
+
+- 用户提供 `grid() -> list[dict]` + `build_task`；不需要 `suggest`。
+- 每个 `(组合, replicate)` 是一条固定参数的 study trial；不做 TPE。
+- 目标由 source 枚举总数决定（`target_mode=source`），枚举完 `ask()` 返回 None。
+- 调度：默认先每卡 1 个（ramp），之后正常准入/一卡多任务；`cold_start.enabled=true` 且 `per_device>0` 时优先走 K 轮冷启动，结束后再按预测装箱。冷启动期间仍对空系统都放不下的组合记 `skipped_never_fits`/PRUNED，不强行启动。
+- 覆盖语义：终态（COMPLETE/FAIL/PRUNED）即算覆盖；续跑扫描 study 的 `phase=grid` + `replicate`/`grid_key`，跳过终态；RUNNING 由 active-run 自动标 FAIL。
+- 监控/任务目录/资源面板与 optuna 模式相同；旧 TPE 模式不变。
 
 ## 4. 监控
 

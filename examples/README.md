@@ -2,26 +2,119 @@
 
 如果你只是使用这套编排器，**不需要读 `orchestrator/` 核心代码**。需要看的是：
 
-- `examples/config.example.yaml`：编排器配置（字段、枚举、范围）
-- `examples/fake_search.py`：适配模块模板（`suggest` + `build_task`）
+- `examples/config.example.yaml`：Optuna/TPE 配置（字段、枚举、范围）
+- `examples/config.grid.example.yaml`：网格 n 遍配置
+- `examples/fake_search.py`：Optuna/TPE 适配模块模板（`suggest` + `build_task`）
+- `examples/fake_grid.py`：网格适配模块模板（`grid` + `build_task`）
 - `examples/fake_task.py`：Python 流水线/任务模板（读 config、写 result）
 - `examples/pipeline_template.sh`：bash 流水线模板
 - `docs/INTEGRATION_GUIDE.md`：完整接入契约
 - `docs/INSTALL.md` / `docs/TROUBLESHOOTING.md`：安装与故障
 - 设计文档 `docs/design*.md` 是维护者参考，不是接入必读
 
-## 你要实现的 3 件事
+## 先选一种使用方式
 
-1. **搜索空间**
-   ```python
-   def suggest(trial) -> dict: ...
-   ```
-2. **任务构造**
+| | Optuna/TPE | 网格 n 遍 |
+|---|---|---|
+| 适配函数 | `suggest(trial) -> dict` | `grid() -> list[dict]` |
+| 配置入口 | `source.kind: optuna` | `source.kind: grid` |
+| 示例 | `config.example.yaml` + `fake_search.py` | `config.grid.example.yaml` + `fake_grid.py` |
+| 结束条件 | `target_trials` / `increment_trials`，或两者 null 的无上限模式 | `len(grid) × replicates` 全部覆盖后自动结束 |
+| 调度 | 冷启动 K 后按预测准入 | 默认 ramp（先每卡最多 1 个）；`cold_start.enabled=true` 时可先 K 轮冷启动 |
+| study trial | `suggest` 参数，TPE 采样 | 固定参数，不经过 TPE；失败/跳过也算覆盖 |
+
+两种方式共用 `build_task` 和任务契约；也可以让同一个适配模块同时提供两个函数，示例拆成两个文件只是为了看清入口差异。
+
+## 方式 A：Optuna/TPE
+
+需要实现两个函数：
+
+```python
+def suggest(trial) -> dict:
+    return {"lr": trial.suggest_float("lr", 1e-5, 1e-2, log=True)}
+
+def build_task(*, trial_number, params, task_id,
+               workdir, experiment_dir, config_path) -> TaskSpec:
+    ...
+```
+
+配置示例：
+
+```yaml
+source:
+  kind: optuna
+  module: my_adapter
+  suggest: suggest
+  build_task: build_task
+
+# 二选一；都留 null 表示无上限
+increment_trials: 100
+# target_trials: 500
+```
+
+启动：
+
+```bash
+python -m orchestrator.run --config my_optuna.yaml
+```
+
+完整示例：`examples/config.example.yaml` + `examples/fake_search.py`。
+
+## 方式 B：网格 n 遍
+
+有限组合、只要求覆盖时使用；不需要 TPE：
+
+```python
+def grid() -> list[dict]:
+    return [
+        {"lr": 0.001, "batch_size": 32},
+        {"lr": 0.001, "batch_size": 64},
+    ]
+
+def build_task(...) -> TaskSpec: ...  # 与方式 A 相同
+```
+
+```yaml
+source:
+  kind: grid
+  module: my_adapter
+  grid: grid
+  build_task: build_task
+  replicates: 3
+
+target_trials: null
+increment_trials: null
+```
+
+启动：
+
+```bash
+python -m orchestrator.run --config my_grid.yaml
+```
+
+完整示例：`examples/config.grid.example.yaml` + `examples/fake_grid.py`。
+
+网格语义：
+
+- 每个 `(组合, replicate)` 是一条 study trial，参数固定、不经过 TPE；
+- 每个组合尝试过就算覆盖；成功写目标值，失败/OOM 记 `FAIL`，空系统也放不下的记 `PRUNED`/`skipped_never_fits`，都算已覆盖；
+- 结果仍写 study、`index.jsonl`、任务目录、资源面板；
+- 默认 ramp：先每卡最多 1 个任务，不等首轮结束，之后按正常准入一卡多任务；
+- `cold_start.enabled=true` 且 `per_device>0` 时优先 K 轮串行冷启动，结束后再预测装箱；冷启动期间仍跳过 `never_fits` 的格子；
+- 续跑扫描 study 的 `phase=grid` + `replicate`/`grid_key`，终态单元格跳过，RUNNING 自动标 FAIL；
+- 网格跑完 source 返回 None，自动结束；没有 TPE 阶段；
+- `grid()` 必须返回非空 `list[dict]`，参数值必须是 scalar/hashable；条件参数用显式组合列表。
+
+## 公共部分：`build_task` 与可执行流水线
+
+两种方式的任务构造相同。需要提供：
+
+1. **`build_task`**
    ```python
    def build_task(*, trial_number, params, task_id,
                   workdir, experiment_dir, config_path) -> TaskSpec: ...
    ```
-3. **可执行流水线**（bash 或 python 命令）：
+2. **可执行流水线**（bash 或 python 命令）：
    - 读 `config_path`；
    - 业务产物写 `experiment_dir`（`ORCH_EXPERIMENT_DIR`）；
    - 结果写 `ORCH_RESULT_PATH`；
@@ -31,12 +124,19 @@
 
 ```bash
 pip install -r requirements.txt
-cp examples/config.example.yaml my_config.yaml
+
+# 方式 A：Optuna/TPE
+cp examples/config.example.yaml my_optuna.yaml
 # 改 base_dir / experiment_root / source.module / target_trials|increment_trials
-python -m orchestrator.launch --config my_config.yaml
+python -m orchestrator.run --config my_optuna.yaml
+
+# 方式 B：网格 n 遍
+cp examples/config.grid.example.yaml my_grid.yaml
+# 改 base_dir / experiment_root / source.module / source.replicates
+python -m orchestrator.run --config my_grid.yaml
 ```
 
-先用 `examples.fake_search` 跑通，再把 `source.module` 换成你的模块。
+先用 `examples.fake_search` 或 `examples.fake_grid` 跑通，再把 `source.module` 换成你的模块。
 
 ## TaskSpec 关键字段
 

@@ -4,7 +4,7 @@
 > 面向“任务实现和流水线与我们不同”的使用者。
 > 目标：说清楚需要了解什么、要提供什么、怎么放置和调用，以及当前这套系统对调用者的限制。
 > 相关：[INSTALL.md](./INSTALL.md)、[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)、[VERIFICATION.md](./VERIFICATION.md)。
-> 最小示例：[examples/README.md](../examples/README.md)、[examples/fake_search.py](../examples/fake_search.py)、[examples/fake_task.py](../examples/fake_task.py)。
+> 最小示例：[examples/README.md](../examples/README.md)、[examples/fake_search.py](../examples/fake_search.py)（Optuna/TPE）、[examples/fake_grid.py](../examples/fake_grid.py)（网格）、[examples/fake_task.py](../examples/fake_task.py)。
 
 ## 1. 这套系统负责什么、不负责什么
 
@@ -62,23 +62,36 @@ source:
 |---|---|---|
 | `/data/proj/orch_adapter.py` | `orch_adapter` | `["/data/proj"]` |
 | `/data/proj/my_pkg/adapter.py` | `my_pkg.adapter` | `["/data/proj"]` |
-| 仓库内 `examples/fake_search.py` | `examples.fake_search` | `[]`（仓库根在 sys.path） |
+| 仓库内 `examples/fake_search.py`（Optuna） | `examples.fake_search` | `[]`（仓库根在 sys.path） |
+| 仓库内 `examples/fake_grid.py`（网格） | `examples.fake_grid` | `[]`（仓库根在 sys.path） |
 
 只有**核心进程**会 import 这个模块，任务子进程不会。`orchestrator.launch` 的 cwd 是仓库根目录，所以外部适配模块优先用 `source.sys_path`，不要依赖相对 `PYTHONPATH`。
 
-模块里提供两个函数：
+按 `source.kind` 提供对应入口；两种入口可以放在同一个模块里：
+
+| `source.kind` | 搜索入口 | 任务构造 | 不使用的函数 |
+|---|---|---|---|
+| `optuna`（默认） | `suggest(trial) -> dict` | `build_task(...)` | `grid` |
+| `grid` | `grid() -> list[dict]` | `build_task(...)` | `suggest` |
 
 ```python
 def suggest(trial) -> dict:
-    # 你的搜索空间；返回的 dict 就是 trial 参数
+    # Optuna/TPE：你的搜索空间；返回的 dict 就是 trial 参数
+    ...
+
+def grid() -> list[dict]:
+    # 网格：有限组合列表；每个 dict 是一个组合
     ...
 
 def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config_path):
+    # 两种模式共用
     # workdir        = task_dir：config/result/monitor/logs
     # experiment_dir = 任务实验文件夹：bash 只写这里
     # 返回 TaskSpec；这里只构造"怎么跑"，不跑任务
     ...
 ```
+
+完整适配器示例：`examples/fake_search.py`（只看 `suggest`）与 `examples/fake_grid.py`（只看 `grid`）；两者复用同一个 `build_task`。
 
 ### 2.2 `TaskSpec` 的字段
 
@@ -154,16 +167,19 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 
 ### 2.6 编排器配置
 
-以 `examples/config.example.yaml` 为模板，至少改：
+以 `examples/config.example.yaml`（Optuna/TPE）或 `examples/config.grid.example.yaml`（网格）为模板。两种模式共同需要改：
 
 - `experiment_root`
 - `study.storage` / `study.name` / `study.direction`
-- `source.module` / `suggest` / `build_task` / `family` / `config_format`
+- `source.module` / `build_task` / `family` / `config_format`
 - `base_dir`（相对路径基准）
-- `target_trials` / `increment_trials`（最多一个非 null）/ `count_mode` / `max_asked`
-- `cold_start.per_device`
 - `host_mem`（按机器校准）
 - `dashboard`（如需要）
+
+按模式追加：
+
+- **Optuna/TPE**：`source.kind: optuna`、`source.suggest`；`target_trials` / `increment_trials` 最多一个非 null（或都为 null 无上限）；`count_mode` / `max_asked`；`cold_start.per_device`。
+- **网格**：`source.kind: grid`、`source.grid`、`source.replicates`；`target_trials` / `increment_trials` 都留 null；默认 ramp，设置 `cold_start.enabled=true` 且 `per_device>0` 可改用 K 轮冷启动。
 
 ### 2.7 Python 环境
 
@@ -207,7 +223,7 @@ Runner 内部是 `Popen(command, cwd = TaskSpec.cwd or base_dir)`：
 
 ```
 your_project/
-  orch_adapter.py       # suggest + build_task
+  orch_adapter.py       # optuna: suggest+build_task；grid: grid+build_task
   pipeline/...
 orchestrator/           # 本仓库/安装后的包
 ```
@@ -238,8 +254,8 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 
 ### 3.3 先做最小验证
 
-1. 用一个 target=1~2 的配置；
-2. 先用 `examples.fake_search` 确认环境通；
+1. 用一个 target=1~2 的配置（网格模式用很小的 `grid()` + `replicates=1`）；
+2. 先按模式用 `examples.fake_search` 或 `examples.fake_grid` 确认环境通；
 3. 再把 `source.module` 换成你的适配模块；
 4. 确认任务确实写了 `result.json`，Optuna 里 trial 变成 COMPLETE；
 5. 再打开冷启动 K=3、目标数、面板。
@@ -255,9 +271,41 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 - 失败不反馈目标值；`max_asked` 是防不可行配置死循环的安全阀。
 - 当前 `study.direction` 只支持单目标 `maximize` / `minimize`，多目标尚未配置化。
 - 目标模式：`target_trials`（整个 study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件手动停。
+- `source.kind=grid` 时目标由网格总数 `len(grid) × replicates` 决定，`target_trials`/`increment_trials` 留空。
 - `count_mode` 与目标模式正交：`completed_running` 只数成功/在飞，`asked` 连跳过/失败也数。
 - 续跑：同一 study root 加载已有 study，新 trial 继续追加；旧 `RUNNING` 在获得 active-run 租约后自动标 `FAIL`；队列/在飞任务不恢复。
 - 同一 study root 只允许一个 active dispatcher；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出；PID 活着但心跳过期默认拒绝，`--force` 才接管。
+
+## 4.1 网格模式（source.kind=grid）
+
+如果你只需要把有限组合完整跑 n 遍，不需要 TPE：
+
+```python
+def grid() -> list[dict]:
+    return [{"lr": 0.001, "batch_size": 32}, ...]
+```
+
+```yaml
+source:
+  kind: grid
+  module: my_adapter
+  grid: grid
+  build_task: build_task
+  replicates: 3
+
+target_trials: null
+increment_trials: null
+```
+
+- `build_task` 不变；`suggest` 不需要；
+- 每个 `(组合, replicate)` 是一条 study trial，参数固定，不经过 TPE；
+- 结果照常写 study、`index.jsonl`、任务目录、资源面板；
+- 调度：默认 ramp（先每卡最多 1 个，不等首轮结束），之后正常准入/一卡多任务；`cold_start.enabled=true` 且 `per_device>0` 时先走 K 轮冷启动，再预测装箱；冷启动期间仍跳过 `never_fits` 的格子；
+- 空系统都放不下的组合记 `skipped_never_fits`/`PRUNED`，算已覆盖，不强行启动；
+- 续跑：扫描 study 的 `phase=grid` + `replicate`/`grid_key`；终态单元格跳过；RUNNING 自动标 FAIL；
+- source 枚举完返回 None，实验结束；没有 TPE 阶段；
+- grid 参数必须是 scalar/hashable（数字、字符串、布尔等），显式列表能表达条件参数；
+- 完整示例：`examples/fake_grid.py` + `examples/config.grid.example.yaml`。
 
 ## 5. 当前对调用者的限制与风险
 
@@ -285,13 +333,14 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 ## 6. 最小接入 checklist
 
 - [ ] 适配模块在核心 `sys.path` 里（安装或 `PYTHONPATH`）
-- [ ] `suggest(trial) -> dict`
+- [ ] 选择 `source.kind`：`optuna` 提供 `suggest(trial) -> dict`；`grid` 提供 `grid() -> list[dict]`
 - [ ] `build_task(...) -> TaskSpec`
 - [ ] 任务命令读 config、写 `result.json`
 - [ ] 业务产物写到 `experiment_dir`
 - [ ] 设备只通过 env 给，任务内用相对索引
 - [ ] 需要固定执行目录时设 `TaskSpec.cwd`（相对 `base_dir`）
-- [ ] 明确 `target_trials`（累计）或 `increment_trials`（增量），最多一个非 null
+- [ ] Optuna：明确 `target_trials`（累计）或 `increment_trials`（增量），最多一个非 null
+- [ ] 网格：`target_trials`/`increment_trials` 都留 null，设置 `replicates`，确认 `grid()` 非空
 - [ ] 任务进程树在根进程退出前结束（不要 daemon）
 - [ ] 先 target=1~2 跑通，再开冷启动/目标数/面板
 - [ ] 按机器校准 `host_mem` reserve、K、timeout
@@ -299,7 +348,7 @@ python -m orchestrator.launch --only-panels --config /path/to/your_config.yaml
 
 ## 7. 参考
 
-- 最小适配示例：`examples/fake_search.py`
-- 配置模板：`examples/config.example.yaml`
+- 最小适配示例：`examples/fake_search.py`（Optuna/TPE）、`examples/fake_grid.py`（网格）
+- 配置模板：`examples/config.example.yaml`、`examples/config.grid.example.yaml`
 - Runner 契约：`docs/design_detailed.md` §3、§6
 - 调度/预测：`docs/design.md`

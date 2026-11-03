@@ -26,6 +26,16 @@ def test_yaml_example_loads_and_validates() -> None:
     assert "runs" in cfg.experiment_root.as_posix()
 
 
+def test_grid_yaml_example_loads_and_validates() -> None:
+    cfg = load_config(REPO / "examples" / "config.grid.example.yaml")
+    assert cfg.source.kind == "grid"
+    assert cfg.source.module == "examples.fake_grid"
+    assert cfg.source.grid == "grid"
+    assert cfg.source.replicates == 2
+    assert cfg.target_trials is None
+    assert cfg.increment_trials is None
+
+
 def test_invalid_count_mode(tmp_path: Path) -> None:
     cfg = OrchestratorConfig(experiment_root=tmp_path, count_mode="bad")
     with pytest.raises(ValueError, match="count_mode"):

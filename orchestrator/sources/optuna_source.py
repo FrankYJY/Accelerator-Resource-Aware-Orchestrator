@@ -8,7 +8,7 @@ from typing import Any
 
 from ..config import SourceConfig, StudyConfig
 from ..types import TaskResult, TaskSpec, TaskStatus
-from ..utils import atomic_write_json, ensure_dir
+from .task_factory import prepare_task_spec
 
 logger = logging.getLogger(__name__)
 
@@ -69,21 +69,6 @@ class OptunaTaskSource:
         self._enable_wal()
         self._trials: dict[str, Any] = {}
 
-    @staticmethod
-    def _write_config(path: Path, params: dict[str, Any], config_format: str) -> None:
-        if config_format == "yaml":
-            try:
-                import yaml
-            except ImportError as exc:
-                raise RuntimeError("PyYAML is required for source.config_format=yaml") from exc
-            ensure_dir(path.parent)
-            path.write_text(
-                yaml.safe_dump(params, allow_unicode=True, sort_keys=True),
-                encoding="utf-8",
-            )
-        else:
-            atomic_write_json(path, params)
-
     def _enable_wal(self) -> None:
         if not self.study_config.storage.startswith("sqlite:///"):
             return
@@ -116,46 +101,17 @@ class OptunaTaskSource:
     # ------------------------------------------------------------------
     def ask(self) -> TaskSpec | None:
         trial = self.study.ask()
-        task_id = f"trial-{trial.number:06d}"
-        experiment_dir = self.experiment_root / "tasks" / task_id
-        try:
-            experiment_dir.mkdir(parents=True, exist_ok=False)
-        except FileExistsError as exc:
-            self.study.tell(trial, state=self.optuna.trial.TrialState.FAIL)
-            raise RuntimeError(
-                f"task experiment directory already exists: {experiment_dir}; "
-                "refusing to reuse it"
-            ) from exc
-        task_dir = ensure_dir(experiment_dir / ".orchestrator")
-        config_format = self.source_config.config_format.lower()
-        config_path = task_dir / ("config.yaml" if config_format == "yaml" else "config.json")
         try:
             params = dict(self.suggest(trial) or {})
-            self._write_config(config_path, params, config_format)
-            spec = self.build_task(
+            spec = prepare_task_spec(
                 trial_number=trial.number,
                 params=params,
-                task_id=task_id,
-                workdir=task_dir,
-                experiment_dir=experiment_dir,
-                config_path=config_path,
+                source_config=self.source_config,
+                build_task=self.build_task,
+                experiment_root=self.experiment_root,
+                base_dir=self.base_dir,
             )
-            if not isinstance(spec, TaskSpec):
-                raise TypeError("build_task must return TaskSpec")
-            if spec.trial_id is None:
-                spec.trial_id = str(trial.number)
-            if not spec.family or spec.family == "default":
-                spec.family = self.source_config.family
-            # The orchestrator owns the task metadata dir; keep monitor/result
-            # inside it. The task's own outputs go to experiment_dir.
-            spec.workdir = task_dir
-            if spec.experiment_dir is None:
-                spec.experiment_dir = experiment_dir
-            if spec.cwd is None:
-                spec.cwd = self.base_dir
-            if spec.result_path is None:
-                spec.result_path = task_dir / "result.json"
-            trial.set_user_attr("task_id", task_id)
+            trial.set_user_attr("task_id", spec.task_id)
             trial.set_user_attr("queue_state", "asked")
             self._trials[spec.task_id] = trial
             return spec

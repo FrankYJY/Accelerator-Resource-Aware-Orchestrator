@@ -12,6 +12,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - Runner 子进程 + 单次设备可见性 env + 进程树清理 + host 内存看门狗。
 - 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；SQLite（WAL）存 Optuna。
 - 目标支持 study 累计 `target_trials`、本次增量 `increment_trials`、或两者都 null 的无上限模式。
+- 支持 Optuna/TPE 与 `source.kind=grid` 的有限网格 n 遍模式（固定参数 trial、ramp/可选冷启动、续跑覆盖检测）。
 - 同一 study root 有 active-run 心跳检测；续跑自动标旧 RUNNING 为 FAIL。
 - 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
 
@@ -35,8 +36,11 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 ```bash
 pip install -r requirements.txt
 
-# 只跑核心
+# 只跑核心（Optuna/TPE）
 python -m orchestrator.run --config examples/config.example.yaml
+
+# 网格 n 遍
+python -m orchestrator.run --config examples/config.grid.example.yaml
 
 # 核心 + 资源面板 + HPO 面板（一键）
 python -m orchestrator.launch --config examples/config.example.yaml
@@ -50,12 +54,23 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 31 passed
+python -m pytest -q          # 期望 38 passed
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
 
 ## 接入自己的搜索空间
+
+先二选一：
+
+| 使用方式 | 适配函数 | 配置示例 | 结束条件 |
+|---|---|---|---|
+| Optuna/TPE | `suggest(trial) -> dict` | `examples/config.example.yaml` + `examples/fake_search.py` | `target_trials` / `increment_trials`，或两者 null 的无上限模式 |
+| 网格 n 遍 | `grid() -> list[dict]` | `examples/config.grid.example.yaml` + `examples/fake_grid.py` | `len(grid) × replicates` 覆盖完自动结束 |
+
+两种方式都需要 `build_task`，任务契约相同；适配模块可以同时提供两个函数，用 `source.kind` 选择入口。
+
+### Optuna/TPE
 
 配置里的 `source.module` 指向一个 Python 模块，提供：
 
@@ -108,6 +123,28 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 - 设备由 Runner 通过 `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` 设置一次；命令里不要再传物理卡号。
 - `workdir` 是 task 元数据目录（config/result/monitor/logs）；`experiment_dir` 是任务实验文件夹（bash 产物）。`cwd` 是 `Popen` 的工作目录，省略时用 `base_dir`；相对 `cwd` 按 `base_dir` 解析。
 - 任务写 `result.json`：`{"status":"ok","objectives":[score]}`；详细契约见 `docs/design_detailed.md`。
+
+### 网格 n 遍
+
+有限组合、只需要覆盖时，不经过 TPE：
+
+```python
+def grid() -> list[dict]:
+    return [{"lr": 0.001, "batch_size": 32}, {"lr": 0.001, "batch_size": 64}]
+```
+
+```yaml
+source:
+  kind: grid
+  module: examples.fake_grid
+  grid: grid
+  build_task: build_task
+  replicates: 3
+target_trials: null
+increment_trials: null
+```
+
+`build_task` 与 Optuna 模式相同。每个 `(组合, replicate)` 是一条固定参数 study trial；失败/跳过/空系统放不下也算已覆盖；默认 ramp（先每卡最多 1 个，不等首轮结束），设置 `cold_start.enabled=true` 时先走 K 轮冷启动再预测装箱；网格跑完自动结束，没有 TPE 阶段。完整示例见 `examples/config.grid.example.yaml`。
 
 ## 目录
 

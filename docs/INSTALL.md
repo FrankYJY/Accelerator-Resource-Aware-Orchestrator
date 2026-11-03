@@ -48,11 +48,17 @@ orchestrator-panel --root <EXPERIMENT_ROOT> --port <PORT>
 
 ## 3. 配置
 
+Optuna/TPE 使用 `examples/config.example.yaml`（适配器示例 `examples/fake_search.py`）；网格模式使用 `examples/config.grid.example.yaml`（适配器示例 `examples/fake_grid.py`）：
+
 ```bash
+# Optuna/TPE
 cp examples/config.example.yaml <CONFIG_PATH>
+
+# 网格 n 遍
+cp examples/config.grid.example.yaml <CONFIG_PATH>
 ```
 
-至少修改：
+Optuna/TPE 至少修改：
 
 - `experiment_root`：实验输出根目录（任务、监控、SQLite、日志）；
 - `study.storage` / `study.name` / `study.direction`；
@@ -65,7 +71,9 @@ cp examples/config.example.yaml <CONFIG_PATH>
 - `host_mem`（按机器校准）；
 - `dashboard`（端口、是否启用）。
 
-字段枚举/范围见 `examples/config.example.yaml` 注释；`orchestrator.config.validate()` 会拒绝明显非法值。
+网格模式额外修改：`source.kind=grid`、`source.grid`、`source.replicates`；不需要 `source.suggest`；`target_trials`/`increment_trials` 留空；默认 ramp，设置 `cold_start.enabled=true` 且 `per_device>0` 可改用 K 轮冷启动。
+
+字段枚举/范围见两个配置文件的注释；`orchestrator.config.validate()` 会拒绝明显非法值。
 
 同一 `experiment_root` 同时只能跑一个 core；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出。PID 活着但心跳过期时默认拒绝，确认后可加 `--force` 接管。
 
@@ -74,7 +82,7 @@ cp examples/config.example.yaml <CONFIG_PATH>
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：31 passed（以当前代码为准）
+# 期望：38 passed（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples
@@ -85,7 +93,12 @@ python -m orchestrator.run --config examples/config.example.yaml
 # system.jsonl、tasks/trial-XXXXXX/.orchestrator/result.json
 # state.json 的 mode 最终为 done；active_run.json 被删除
 
-# 4) 面板（可选）
+# 4) 网格模式示例（3 组合 × 2 遍 = 6 个 trial）
+python -m orchestrator.run --config examples/config.grid.example.yaml
+# 期望：state.json 的 target_mode=source、source_total_trials=6、
+# scheduler.ramp_one_per_device=true；study 里 6 个 COMPLETE trial
+
+# 5) 面板（可选）
 python -m orchestrator.launch --config examples/config.example.yaml
 # 资源面板：http://<HOST>:<PORT>/api/overview
 # HPO 面板：optuna-dashboard 读取同一个 SQLite

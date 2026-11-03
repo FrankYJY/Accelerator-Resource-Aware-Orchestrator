@@ -88,9 +88,28 @@ class Dispatcher:
         self.stop_event = threading.Event()
         self.stop_asking = False
 
-        self.cold_start_active = bool(config.cold_start.enabled and config.cold_start.per_device > 0)
+        self.source_finite = bool(getattr(source, "finite", False))
+        self.source_total_trials = getattr(source, "total_trials", None)
+        self.source_ramp_one_per_device = bool(
+            getattr(source, "ramp_one_per_device", False)
+        )
+        # Cold start takes precedence over the source's one-per-device ramp.
+        # This lets grid mode use K serial warmup rounds when explicitly
+        # enabled, while keeping ramp as the default when cold_start is off.
+        self.cold_start_active = bool(
+            config.cold_start.enabled and config.cold_start.per_device > 0
+        )
+        self.ramp_one_per_device = self.source_ramp_one_per_device and not self.cold_start_active
+        self._ramp_started: set[str] = set()
+        self._ramp_done = not self.ramp_one_per_device
         self.cold_start_remaining = (
             int(config.cold_start.per_device) * len(self.devices) if self.cold_start_active else 0
+        )
+        # Grid sources still skip cells that cannot fit even on an empty
+        # system during cold start; other sources keep the original
+        # "all generated trials run" cold-start behavior.
+        self.enforce_never_fits_in_cold_start = bool(
+            getattr(source, "enforce_never_fits", False)
         )
         self.post_head_vram: dict[str, int] = {d.device_id: 0 for d in self.devices}
         self.post_head_host = 0
@@ -101,6 +120,9 @@ class Dispatcher:
             self.cumulative_baseline = int(baseline_fn(config.count_mode)) if baseline_fn else 0
         elif config.increment_trials is not None:
             self.target_mode = "increment"
+            self.cumulative_baseline = 0
+        elif self.source_finite:
+            self.target_mode = "source"
             self.cumulative_baseline = 0
         else:
             self.target_mode = "unbounded"
@@ -178,7 +200,7 @@ class Dispatcher:
 
     # ------------------------------------------------------------------
     def _target_reached(self) -> bool:
-        if self.target_mode == "unbounded":
+        if self.target_mode in {"unbounded", "source"}:
             return False
         if self.target_mode == "cumulative":
             target = int(self.config.target_trials or 0)
@@ -216,10 +238,15 @@ class Dispatcher:
                 break
             self.counts.asked += 1
             estimate = self.predictor.estimate(spec)
-            # During cold start every generated trial must run (host-memory
-            # protection is the only exception, enforced by Runner/admission
-            # at launch time). Never-fits filtering starts after phase A.
-            if (not self.cold_start_active) and self.admission.never_fits(estimate.demand):
+            # During Optuna cold start every generated trial must run
+            # (host-memory protection is the only exception, enforced by
+            # Runner/admission at launch time). Grid sources opt out: a cell
+            # that cannot fit even on an empty system is PRUNED and covered
+            # instead of forcing a doomed launch.
+            skip_never_fits = (
+                not self.cold_start_active or self.enforce_never_fits_in_cold_start
+            )
+            if skip_never_fits and self.admission.never_fits(estimate.demand):
                 result = self._make_result(
                     spec,
                     TaskStatus.SKIPPED_NEVER_FITS,
@@ -292,11 +319,48 @@ class Dispatcher:
     def _schedule(self) -> None:
         if self.cold_start_active:
             self._schedule_cold_start()
+        elif self.ramp_one_per_device and not self._ramp_done:
+            self._schedule_ramp()
         else:
             self._schedule_normal()
 
+    def _schedule_ramp(self) -> None:
+        """Start at most one task per device, then hand over to normal packing."""
+        if not self.queue:
+            return
+        allocations = self._allocations()
+        for device in self.devices:
+            if device.device_id in self._ramp_started:
+                continue
+            if not self.queue:
+                break
+            if not self._can_start_now():
+                break
+            if self.admission.host_available_bytes < self.host_reserve_bytes:
+                break
+            chosen: int | None = None
+            for idx, pending in enumerate(self.queue):
+                if self.admission.never_fits(pending.estimate.demand):
+                    continue
+                if self.admission.can_place_now(
+                    pending.estimate.demand, device.device_id, allocations
+                ):
+                    chosen = idx
+                    break
+            self._ramp_started.add(device.device_id)
+            if chosen is None:
+                continue
+            pending = self.queue.pop(chosen)
+            self.counts.queued = len(self.queue)
+            self._start_task(pending, device, is_post_head=False)
+            allocations = self._allocations()
+        if len(self._ramp_started) >= len(self.devices):
+            self._ramp_done = True
+
     def _schedule_cold_start(self) -> None:
-        if self.cold_start_remaining <= 0:
+        # Also leave cold start when the source is exhausted: a finite grid
+        # may have fewer cells than cold_start.per_device × devices.
+        if self.cold_start_remaining <= 0 or (self.stop_asking and not self.queue):
             if not self.running:
                 self.cold_start_active = False
                 self.mode = "running"
@@ -625,6 +689,7 @@ class Dispatcher:
             "target_mode": self.target_mode,
             "target_trials": self.config.target_trials,
             "increment_trials": self.config.increment_trials,
+            "source_total_trials": self.source_total_trials,
             "cumulative_baseline": self.cumulative_baseline,
             "count_mode": self.config.count_mode,
             "max_asked": self.config.max_asked,
@@ -674,6 +739,9 @@ class Dispatcher:
                     else None
                 ),
                 "start_gate_blocked": not self._can_start_now(),
+                "ramp_one_per_device": self.ramp_one_per_device,
+                "ramp_done": self._ramp_done,
+                "ramp_started": sorted(self._ramp_started),
             },
         }
         return state

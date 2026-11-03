@@ -1,0 +1,73 @@
+# 网格模式示例：source.kind=grid
+# 与 examples/config.example.yaml（Optuna/TPE）的区别：
+#   - 不调用 suggest，不需要 TPE；
+#   - 需要 grid() -> list[dict]，由 source.grid 指定；
+#   - 目标由 len(grid) × replicates 决定，target/increment 留空；
+#   - 默认 ramp（先每卡 1 个，不等首轮结束）；启用 cold_start 时走 K 轮冷启动。
+# build_task 与 Optuna 模式相同，任务契约不变。
+
+base_dir: null
+experiment_root: ../runs/demo_grid
+
+study:
+  storage: sqlite:///optuna.db
+  name: demo_grid
+  direction: maximize
+
+source:
+  kind: grid
+  module: examples.fake_grid
+  grid: grid
+  build_task: build_task
+  family: fake
+  config_format: json
+  # 整个网格重复几遍
+  replicates: 2
+  sys_path: []
+
+# 网格模式由 source 枚举完自然结束；target/increment 留空。
+target_trials: null
+increment_trials: null
+
+# 网格调度：
+# - enabled=false 或 per_device=0：ramp（先每卡最多 1 个，不等首轮结束，随后正常装箱）；
+# - enabled=true 且 per_device>0：优先 K 轮冷启动（每卡串行 K 个，结束后再预测装箱）。
+# 冷启动期间仍会跳过空系统都放不下的格子（PRUNED/已覆盖），不会强行启动。
+cold_start:
+  enabled: false
+  per_device: 0
+
+host_mem:
+  reserve_gib: 5.0
+  reserve_ratio: 0.05
+  hard_ratio: 0.5
+  samples_below_hard: 3
+
+monitor:
+  interval_s: 0.5
+  flush_every_samples: 2
+  enable_gpu: true
+
+runner:
+  result_filename: result.json
+  default_timeout_s: 120.0
+  term_grace_s: 5.0
+
+predictor:
+  default_host_mib: 512.0
+  default_vram_mib: 512.0
+  safety_factor: 1.15
+
+max_asked: null
+max_pending: 4
+min_start_interval_s: 0.0
+state_write_interval_s: 1.0
+devices: null
+
+dashboard:
+  enabled: true
+  resource_host: 0.0.0.0
+  resource_port: 8020
+  hpo_host: 0.0.0.0
+  hpo_port: 8021
+  interval_s: 2.0

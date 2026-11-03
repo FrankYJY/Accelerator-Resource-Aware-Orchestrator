@@ -24,12 +24,14 @@ class StudyConfig:
 
 @dataclass
 class SourceConfig:
-    kind: str = "optuna"  # optuna | fake
+    kind: str = "optuna"  # optuna | grid
     module: str = "examples.fake_search"
     suggest: str = "suggest"
+    grid: str = "grid"
     build_task: str = "build_task"
     family: str = "default"
     config_format: str = "json"  # json | yaml (written before build_task)
+    replicates: int = 1  # grid mode: number of full grid passes
     # Extra directories prepended to the core process sys.path before importing
     # `module`. Absolute paths, or relative to the config file.
     sys_path: list[str] = field(default_factory=list)
@@ -143,11 +145,18 @@ class OrchestratorConfig:
         if self.study.sampler_startup_trials is not None and self.study.sampler_startup_trials < 0:
             raise ValueError("study.sampler_startup_trials must be >= 0 or null")
 
-        if self.source.kind not in {"optuna"}:
-            raise ValueError("source.kind must be 'optuna' (the fake source is used only in tests)")
-        for name in ("module", "suggest", "build_task", "family"):
+        if self.source.kind not in {"optuna", "grid"}:
+            raise ValueError("source.kind must be 'optuna' or 'grid' (the fake source is used only in tests)")
+        for name in ("module", "build_task", "family"):
             if not getattr(self.source, name):
                 raise ValueError(f"source.{name} must not be empty")
+        if self.source.kind == "optuna" and not self.source.suggest:
+            raise ValueError("source.suggest must not be empty for source.kind=optuna")
+        if self.source.kind == "grid":
+            if not self.source.grid:
+                raise ValueError("source.grid must not be empty for source.kind=grid")
+            if self.source.replicates < 1:
+                raise ValueError("source.replicates must be >= 1")
         if self.source.config_format not in {"json", "yaml"}:
             raise ValueError("source.config_format must be 'json' or 'yaml'")
         if not isinstance(self.source.sys_path, list):
@@ -315,9 +324,11 @@ def load_config(path: str | Path) -> OrchestratorConfig:
         kind=str(source_data.get("kind", "optuna")),
         module=str(source_data.get("module", "examples.fake_search")),
         suggest=str(source_data.get("suggest", "suggest")),
+        grid=str(source_data.get("grid", "grid")),
         build_task=str(source_data.get("build_task", "build_task")),
         family=str(source_data.get("family", "default")),
         config_format=str(source_data.get("config_format", "json")),
+        replicates=int(source_data.get("replicates", 1)),
         sys_path=source_sys_path,
     )
 

@@ -186,6 +186,18 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - Runner 清理残留进程树；显存 OOM 失败局部化；host OOM 由看门狗提前拦截。
 - 暂不把失败反馈给生成器；避免污染目标。后续可选显式可行性约束。
 
+### 4.7 网格模式（source.kind=grid）
+
+- 目标：有限组合 × replicates 完整尝试；不需要 TPE。
+- 组合来自适配模块的 `grid() -> list[dict]`；参数必须是 scalar/hashable。
+- 每个 `(组合, replicate)` 用 `optuna.trial.create_trial` + `study.add_trial` 写入固定参数 trial（user_attrs: `phase=grid/replicate/grid_key`），不经过 sampler。
+- 覆盖：COMPLETE/FAIL/PRUNED 都算已覆盖；`skipped_never_fits` 记 PRUNED，不强行启动。
+- 续跑：扫描同一 study 的 grid trials，终态跳过；RUNNING 由 active-run 租约接管后标 FAIL。
+- 调度：默认 `ramp_one_per_device` 先每卡 1 个任务，然后交回正常准入/一卡多任务；若 `cold_start.enabled=true` 且 `per_device>0`，冷启动优先于 ramp，先做 K 轮串行冷启动，结束后再按预测装箱。网格冷启动仍对 `never_fits` 的格子记 PRUNED/已覆盖，不强行启动。
+- 结束：source 枚举完返回 None；`target_mode=source`；target/increment 留空。
+- 监控、任务目录、资源面板不变；旧 optuna 模式不受影响。
+- 限制：grid 参数不能是 list/dict；条件参数用显式组合列表表达。
+
 ## 5. Predictor
 
 - 历史按 `family + config_hash` 索引；记录成功/失败、峰值、估计值、时长。
@@ -356,10 +368,11 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - `orchestrator/monitor`：psutil 进程树采样、NVML（可选）、SystemMonitor、JSONL/summary/index/state。
 - `orchestrator/predictor`：配置/族历史、分位数、失败删失。
 - `orchestrator/sources/optuna_source.py`：单 dispatcher ask/tell、SQLite WAL、trial user attrs、累计 baseline、旧 RUNNING 标 FAIL。
+- `orchestrator/sources/grid_source.py`：固定网格 × replicates、study 记录、续跑覆盖检测、ramp/可选冷启动调度。
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、31 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、38 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

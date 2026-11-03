@@ -28,7 +28,8 @@ study:
   sampler_startup_trials: 6
 
 source:
-  # 枚举：optuna（当前 CLI 只支持 optuna；fake 仅测试用）。
+  # 枚举：optuna | grid。
+  # 本文件演示 Optuna/TPE；网格模式见 examples/config.grid.example.yaml。
   kind: optuna
   # 点号模块名，不是文件路径；由核心进程 importlib.import_module() 导入。
   # 例：examples.fake_search 对应 examples/fake_search.py。
@@ -36,7 +37,8 @@ source:
   module: examples.fake_search
   # 模块内函数名：suggest(trial) -> dict。
   suggest: suggest
-  # 模块内函数名：build_task(*, trial_number, params, task_id, workdir, config_path) -> TaskSpec。
+  # 模块内函数名：
+  # build_task(*, trial_number, params, task_id, workdir, experiment_dir, config_path) -> TaskSpec。
   build_task: build_task
   # 流水线族标签；当前单族，可任意命名。
   family: fake

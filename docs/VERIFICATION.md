@@ -1,7 +1,7 @@
 # 验证记录
 
 > 读者：维护者 / 评审者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：代码、行为、依赖、硬件或配置变化
-> 最近验证：2026-10-30
+> 最近验证：2026-11-03
 
 ## 1. 环境
 
@@ -16,15 +16,24 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 31 passed |
+| `python -m pytest -q` | 38 passed |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
 | `test_fail_running_trials` | 通过；旧 RUNNING trial 被标 FAIL |
 | `test_base_dir_resolves_relative_paths` | 通过；base_dir / experiment_root / sys_path 解析正确 |
+| `test_grid_yaml_example_loads_and_validates` | 通过；网格示例指向 `examples.fake_grid`、`replicates=2`、目标字段为 null |
+| `test_grid_source_records_fixed_trials_and_layout` | 通过；固定参数 trial、grid user attrs、`tasks/<task>/.orchestrator` 布局 |
+| `test_grid_source_resume_skips_covered_cells` | 通过；同 study 重开时跳过 COMPLETE 单元格 |
+| `test_grid_source_fail_running_is_covered` | 通过；旧 RUNNING 标 FAIL 后算覆盖 |
+| `test_grid_source_runs_with_ramp` | 通过；双 CPU 伪设备 ramp 后跑完 3 格，target_mode=source |
+| `test_grid_source_uses_cold_start_when_enabled` | 通过；网格显式启用 cold_start 后优先于 ramp，3 格全部 COMPLETE |
+| `test_grid_cold_start_still_skips_never_fits` | 通过；网格冷启动期间仍将不可能放置的格子记 PRUNED，不强行启动 |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]` |
 | `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
+| `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；再次运行 0 新 trial |
+| 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
 | active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
 | `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；core 退出后 launcher 收掉面板；面板日志显示 listening |
 | `GET /` 资源面板 | 200（HTML） |

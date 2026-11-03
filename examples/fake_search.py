@@ -1,3 +1,9 @@
+"""Optuna/TPE adapter example.
+
+Optuna mode needs ``suggest(trial) -> dict`` and ``build_task``.
+For the finite-grid mode without TPE, see ``fake_grid.py``.
+"""
+
 from __future__ import annotations
 
 import sys

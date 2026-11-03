@@ -4,7 +4,7 @@
 
 ## 1. 一次实验的正常流程
 
-1. 准备配置：复制 `examples/config.example.yaml`，设置 `base_dir`、`experiment_root`、`source`、`target_trials`/`increment_trials`、`cold_start`、`host_mem`。
+1. 准备配置：Optuna/TPE 复制 `examples/config.example.yaml`；网格复制 `examples/config.grid.example.yaml`。设置 `base_dir`、`experiment_root`、`source`、目标字段（网格留空）；Optuna 默认启用 `cold_start`，网格可选启用；两种模式都要看 `host_mem`。
 2. 启动前检查：磁盘空间、host 可用内存、`nvidia-smi`/设备可见性、端口占用。
 3. 启动核心：
    ```bash
@@ -29,7 +29,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 
 - `mode`：`cold_start` / `running` / `stopping` / `done`
 - `counts`：`asked / queued / running / completed / failed / skipped / cancelled`
-- `target_mode` / `target_trials` / `increment_trials` / `cumulative_baseline`：目标模式与计数
+- `target_mode` / `target_trials` / `increment_trials` / `source_total_trials` / `cumulative_baseline`：目标模式与计数
 - `queue` / `running`：任务、trial、设备、估计资源
 - `system`：host 总量/可用、每卡 used/total/external/free
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
@@ -72,6 +72,20 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - HPO 面板：`http://<HOST>:<PORT>/`，默认示例 8011；Optuna 官方 Dashboard，读同一个 SQLite。
 - 前端资源面板每 2 秒轮询；面板可随时关闭/重启，重开指向同一实验根目录仍可看历史。
 - 研发局域网、无鉴权；不要直接暴露到公网。
+
+### 2.6 网格模式
+
+网格示例：`examples/config.grid.example.yaml` + `examples/fake_grid.py`；Optuna/TPE 示例：`examples/config.example.yaml` + `examples/fake_search.py`。
+
+配置 `source.kind=grid` 时：
+
+- `state.json` 的 `target_mode=source`、`source_total_trials=len(grid)×replicates`；
+- `scheduler.ramp_one_per_device=true`：默认 ramp，先每卡最多 1 个任务，然后正常一卡多任务；
+- 网格启用 `cold_start` 时以 `cold_start` 段为准，ramp 关闭；K 轮结束后进入预测装箱；
+- study 里每个 `(组合, replicate)` 一条 trial，`user_attrs` 有 `phase=grid`、`replicate`、`grid_key`；
+- 空系统都放不下的组合记 `PRUNED`/`skipped_never_fits`，算已覆盖，不强行启动；
+- 续跑同一 study root 时自动跳过终态单元格，RUNNING 由 active-run 接管后标 FAIL；
+- 网格跑完 source 返回 None，实验结束，没有 TPE 阶段。
 
 ## 3. 健康检查
 

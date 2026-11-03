@@ -11,6 +11,7 @@ from .config import load_config
 from .monitor.gpu import GpuBackend
 from .predictor.history import HistoryPredictor
 from .scheduler.dispatcher import Dispatcher
+from .sources.grid_source import GridTaskSource
 from .sources.optuna_source import OptunaTaskSource
 from .types import DeviceInfo
 
@@ -106,8 +107,17 @@ def main(argv: list[str] | None = None) -> int:
                 experiment_root=config.experiment_root,
                 base_dir=config.base_dir or config.experiment_root,
             )
+        elif config.source.kind == "grid":
+            source = GridTaskSource(
+                study_config=config.study,
+                source_config=config.source,
+                experiment_root=config.experiment_root,
+                base_dir=config.base_dir or config.experiment_root,
+            )
         else:
-            raise SystemExit(f"unsupported source.kind={config.source.kind!r} (supported: optuna)")
+            raise SystemExit(
+                f"unsupported source.kind={config.source.kind!r} (supported: optuna, grid)"
+            )
 
         fail_running = getattr(source, "fail_running_trials", None)
         if fail_running is not None:

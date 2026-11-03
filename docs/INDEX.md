@@ -1,13 +1,13 @@
 # 文档索引
 
-> Owner: 项目维护者 ｜ 最后复核：2026-10-30 ｜ 更新触发：行为、CLI、配置、依赖、硬件或发布方式变化
+> Owner: 项目维护者 ｜ 最后复核：2026-11-03 ｜ 更新触发：行为、CLI、配置、依赖、硬件或发布方式变化
 > Canonical language: 简体中文（README 仅有英文标题，不维护英文镜像）
 > 发布范围：内部仓库 / 研发局域网；不发布到 PyPI，不把本机端口、路径、GPU UUID 写入通用文档。
 
 ## 项目简介
 
 - 项目：Accelerator-Resource-Aware-Orchestrator
-- 一句话：单机、单卡任务的资源感知编排器；Optuna 产任务，FIFO + 队首预留调度，Runner 子进程执行，监控/预测/可选面板。
+- 一句话：单机、单卡任务的资源感知编排器；Optuna/网格产任务，FIFO + 队首预留调度，Runner 子进程执行，监控/预测/可选面板。
 - 运行：Python 3.10+；Windows（Git Bash + conda）/ Linux 容器；NVIDIA 监控可选；昇腾目前只有 env 接口。
 - 入口：`python -m orchestrator.run`、`python -m orchestrator.launch`、`python -m orchestrator.dashboard.resource`
 - 数据：`runs/`（已忽略）、Optuna SQLite、`resource_monitor/*.jsonl`、`orchestrator/state.json`
@@ -23,15 +23,18 @@
 | [README.md](../README.md) | 所有人 | 这是什么、怎么第一次跑通 | 当前 | 入口/快速开始变化 |
 | [INSTALL.md](./INSTALL.md) | 部署者/管理员 | 依赖、安装、配置、验证、移动、卸载 | 当前 | 依赖/安装方式变化 |
 | [HUMAN_USAGE.md](./HUMAN_USAGE.md) | 操作者 | 怎么启动、观察、停止、恢复 | 当前 | 命令/状态文件/面板变化 |
-| [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md) | 外部接入者 | 怎么提供 `suggest`/`build_task`、适配流水线 | 当前 | 契约/配置变化 |
+| [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md) | 外部接入者 | 怎么提供 `suggest` 或 `grid` + `build_task`、适配流水线 | 当前 | 契约/配置变化 |
 | [demand.md](./demand.md) | 维护者 | 需求和边界 | 基线 | 需求变化 |
 | [design.md](./design.md) | 维护者 | 已确认的设计决策 | 当前 | 设计变化 |
 | [design_detailed.md](./design_detailed.md) | 维护者 | 为什么这样设计、否定方案、未来演进 | 当前 | 设计/实现变化 |
 | [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) | 操作者/维护者 | 出问题怎么诊断和恢复 | 当前 | 新故障/支持问题 |
 | [VERIFICATION.md](./VERIFICATION.md) | 维护者/评审者 | 哪些命令跑过、结果、哪些未验证 | 当前 | 发布/行为变化 |
 | [LLM_PROMPT.md](./LLM_PROMPT.md) | Agent | 能做什么、禁止什么、何时停止 | 当前 | 操作规则变化 |
-| [../examples/README.md](../examples/README.md) | 外部接入者 | 最小实现清单、环境变量、result 契约 | 当前 | 接入契约变化 |
-| [../examples/config.example.yaml](../examples/config.example.yaml) | 操作者 | 配置字段、枚举、范围 | 当前 | 配置 schema 变化 |
+| [../examples/README.md](../examples/README.md) | 外部接入者 | 两种使用方式、最小实现清单、环境变量、result 契约 | 当前 | 接入契约变化 |
+| [../examples/fake_search.py](../examples/fake_search.py) | 外部接入者 | Optuna/TPE 适配器示例（`suggest` + `build_task`） | 当前 | Optuna 接入契约变化 |
+| [../examples/fake_grid.py](../examples/fake_grid.py) | 外部接入者 | 网格适配器示例（`grid` + `build_task`） | 当前 | 网格接入契约变化 |
+| [../examples/config.example.yaml](../examples/config.example.yaml) | 操作者 | Optuna/TPE 配置字段、枚举、范围 | 当前 | 配置 schema 变化 |
+| [../examples/config.grid.example.yaml](../examples/config.grid.example.yaml) | 操作者 | 网格模式配置 | 当前 | 网格 source/config 变化 |
 
 ## 为什么没有这些文档
 
