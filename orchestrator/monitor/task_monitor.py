@@ -30,6 +30,7 @@ class TaskMonitor(threading.Thread):
         gpu: GpuBackend | None = None,
         interval_s: float = 1.0,
         flush_every_samples: int = 5,
+        baseline_vram_bytes: int | None = None,
     ) -> None:
         super().__init__(name=f"task-monitor-{task_id}", daemon=True)
         self.root_pid = int(root_pid)
@@ -40,6 +41,7 @@ class TaskMonitor(threading.Thread):
         self.config_hash = config_hash
         self.device = device
         self.gpu = gpu
+        self.baseline_vram_bytes = baseline_vram_bytes
         self.interval_s = max(0.1, float(interval_s))
         self.flush_every_samples = max(1, int(flush_every_samples))
 
@@ -80,6 +82,7 @@ class TaskMonitor(threading.Thread):
             },
         )
         self._writer = JsonlWriter(self.samples_path, flush_every=self.flush_every_samples)
+        self._init_vram_baseline()
         try:
             while not self._stop_event.is_set():
                 sample = self.sample()
@@ -100,6 +103,22 @@ class TaskMonitor(threading.Thread):
             self.ended_at = time.time()
             self.summary = self._build_summary()
             atomic_write_json(self.summary_path, self.summary)
+
+    # ------------------------------------------------------------------
+    def _init_vram_baseline(self) -> None:
+        """Capture whole-device VRAM before the task starts allocating.
+
+        Runner normally passes a baseline captured just before Popen; this
+        fallback keeps direct TaskMonitor use working.
+        """
+        if self.baseline_vram_bytes is not None:
+            return
+        if self.gpu is None or self.device is None or self.device.kind != "cuda":
+            return
+        try:
+            self.baseline_vram_bytes = self.gpu.device_used_vram(self.device.device_id)
+        except Exception:
+            self.baseline_vram_bytes = None
 
     # ------------------------------------------------------------------
     def _tree_pids(self) -> list[int]:
@@ -139,19 +158,34 @@ class TaskMonitor(threading.Thread):
         self._last_cpu_ts = ts
         self._last_cpu_seconds = cpu_seconds
 
-        vram = 0
+        vram: int | None = None
+        vram_source = "unknown"
+        gpu_process_count: int | None = None
         if self.gpu is not None and self.device is not None and self.device.kind == "cuda":
             try:
+                # NVML's per-process API uses host PID namespace; inside a
+                # container those PIDs do not match psutil's. Use the
+                # whole-device delta only when this card has exactly one GPU
+                # process; otherwise attribution is ambiguous and we leave
+                # VRAM unknown (never 0).
                 proc_mem = self.gpu.process_memory(self.device.device_id)
-                vram = sum(proc_mem.get(pid, 0) for pid in pids)
+                gpu_process_count = len(proc_mem)
+                if gpu_process_count == 1:
+                    current = self.gpu.device_used_vram(self.device.device_id)
+                    if current is not None and self.baseline_vram_bytes is not None:
+                        vram = max(0, int(current) - int(self.baseline_vram_bytes))
+                        vram_source = "nvml_delta"
             except Exception:
-                vram = 0
+                logger.debug("GPU VRAM sample failed for %s", self.device.device_id, exc_info=True)
 
         return {
             "ts": ts,
             "host_rss_bytes": int(rss),
             "host_cpu_percent": float(cpu_percent),
-            "vram_bytes": int(vram),
+            "vram_bytes": int(vram) if vram is not None else None,
+            "vram_source": vram_source,
+            "vram_baseline_bytes": self.baseline_vram_bytes,
+            "gpu_process_count": gpu_process_count,
             "num_processes": int(num_processes),
             "pids": pids,
         }
@@ -183,8 +217,46 @@ class TaskMonitor(threading.Thread):
             "ended_at": ended,
             "duration_s": duration,
             "sample_count": len(self._samples),
+            "vram_baseline_bytes": self.baseline_vram_bytes,
             "host_rss_bytes": stats("host_rss_bytes"),
             "host_cpu_percent": stats("host_cpu_percent"),
-            "vram_bytes": stats("vram_bytes"),
+            "vram_bytes": self._vram_stats(),
             "num_processes": stats("num_processes"),
+        }
+
+    def _vram_stats(self) -> dict[str, Any]:
+        values = [
+            int(sample["vram_bytes"])
+            for sample in self._samples
+            if isinstance(sample.get("vram_bytes"), (int, float))
+            and not isinstance(sample.get("vram_bytes"), bool)
+        ]
+        sources = sorted(
+            {
+                str(sample.get("vram_source"))
+                for sample in self._samples
+                if sample.get("vram_source")
+            }
+        )
+        source = sources[0] if len(sources) == 1 else ("mixed" if sources else "unknown")
+        if not values:
+            return {
+                "peak": None,
+                "mean": None,
+                "p95": None,
+                "p99": None,
+                "last": None,
+                "known_samples": 0,
+                "unknown_samples": len(self._samples),
+                "source": source,
+            }
+        return {
+            "peak": int(max(values)),
+            "mean": sum(values) / len(values),
+            "p95": float(percentile([float(v) for v in values], 0.95)),
+            "p99": float(percentile([float(v) for v in values], 0.99)),
+            "last": int(values[-1]),
+            "known_samples": len(values),
+            "unknown_samples": len(self._samples) - len(values),
+            "source": source,
         }

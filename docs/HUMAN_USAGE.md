@@ -33,7 +33,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `queue` / `running`：任务、trial、设备、估计资源
 - `system`：host 总量/可用、每卡 used/total/external/free
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
-- `scheduler`：`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
+- `scheduler`：`placement_policy`、`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
 - `cold_start`：是否阶段 A、剩余预算
 - `stop_asking`：是否已停止生成新 trial
 
@@ -42,6 +42,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - 任务实验目录：`<EXPERIMENT_ROOT>/tasks/<task_id>/`（`experiment_dir`，bash 产物）
 - 单任务元数据：`<EXPERIMENT_ROOT>/tasks/<task_id>/.orchestrator/`
   - `resource_monitor/samples.jsonl`、`summary.json`、`meta.json`
+  - `resource_monitor/self_report.json`（可选，任务自报 VRAM 峰值）
   - `result.json`、`config.json`、`logs/`
 - 整机时间线：`<EXPERIMENT_ROOT>/resource_monitor/system.jsonl`
 - 任务索引：`<EXPERIMENT_ROOT>/resource_monitor/index.jsonl`
@@ -94,7 +95,8 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `mode` 是否在推进；`counts.running`/`queued` 是否合理；
 - `watchdog.below_hard` 是否持续大于 0；
 - `system.host_available_bytes` 是否低于 `watchdog.reserve_bytes`；
-- 每卡 `free_vram_bytes` 是否长期为 0；
+- 每卡 `free_vram_bytes` 是否长期为 0；`scheduler.placement_policy` 是否符合预期，任务是否分布在多张卡；
+- 任务 `summary.json` 的 `vram_bytes.peak` 是否有值、`vram_bytes.source` 是 `nvml_delta` / `self_report` / `unknown`；unknown 不是 0；
 - `index.jsonl` 最近任务的 `status` 是否大量 `failed` / `vram_oom` / `host_oom_guard` / `timeout`；
 - 资源面板 `/api/overview` 是否 200（Windows 代理环境用 `curl --noproxy "*"`）。
 

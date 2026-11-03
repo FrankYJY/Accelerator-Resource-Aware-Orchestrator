@@ -27,6 +27,10 @@ class HistoryRecord:
     peak_host: int
     duration_s: float | None
     censored: bool
+    # False means VRAM could not be attributed (e.g. container PID mismatch).
+    # peak_vram then carries the admission estimate, not a measured zero.
+    vram_known: bool = True
+    vram_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -134,14 +138,28 @@ class HistoryPredictor:
     # ------------------------------------------------------------------
     def record(self, result: TaskResult, spec: TaskSpec, estimate_used: ResourceEstimate) -> None:
         summary = result.resource_summary or self._read_summary(result)
+        vram_source: str | None = None
         if summary is None:
             # No monitor summary (very short task / monitor failure): fall
             # back to the estimate instead of recording a misleading zero.
             peak_host = int(estimate_used.demand.host_mem_bytes)
             peak_vram = int(estimate_used.demand.vram_bytes)
+            vram_known = False
         else:
             peak_host = self._stat_peak(summary, "host_rss_bytes")
-            peak_vram = self._stat_peak(summary, "vram_bytes")
+            if peak_host is None:
+                peak_host = int(estimate_used.demand.host_mem_bytes)
+            vram_peak = self._stat_peak(summary, "vram_bytes")
+            vram_known = vram_peak is not None
+            if vram_peak is None:
+                # Unknown attribution must not become a measured 0. Keep the
+                # admission estimate and mark the record as unmeasured.
+                peak_vram = int(estimate_used.demand.vram_bytes)
+            else:
+                peak_vram = vram_peak
+            vram_stats = summary.get("vram_bytes")
+            if isinstance(vram_stats, dict) and vram_stats.get("source"):
+                vram_source = str(vram_stats["source"])
         censored = result.error_type in {"vram_oom", "host_oom_guard"}
         demand_vram = peak_vram
         demand_host = peak_host
@@ -161,23 +179,30 @@ class HistoryPredictor:
             peak_host=int(peak_host),
             duration_s=result.duration_s,
             censored=bool(censored),
+            vram_known=bool(vram_known),
+            vram_source=vram_source,
         )
         self.store.add(record)
 
     @staticmethod
-    def _stat_peak(summary: dict[str, Any] | None, key: str) -> int:
+    def _stat_peak(summary: dict[str, Any] | None, key: str) -> int | None:
+        """Return a measured peak, or None when the stat is missing/unknown.
+
+        None is distinct from a real 0 (e.g. a task that allocated no VRAM).
+        """
         if not summary:
-            return 0
+            return None
         item = summary.get(key)
         if isinstance(item, dict):
-            try:
-                return int(item.get("peak", 0) or 0)
-            except (TypeError, ValueError):
-                return 0
+            value = item.get("peak")
+            if value is None:
+                return None
+        else:
+            value = item
         try:
-            return int(item or 0)
-        except (TypeError, ValueError):
-            return 0
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
 
     @staticmethod
     def _read_summary(result: TaskResult) -> dict[str, Any] | None:

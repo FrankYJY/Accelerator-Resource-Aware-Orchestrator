@@ -121,7 +121,8 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
    - 不要覆盖它，也不要用物理卡号 `set_device`。
 4. 结束时写 `result.json` 到 `ORCH_RESULT_PATH`（或 `result_path`）；
 5. 正常成功退出码 0；失败非 0；
-6. 如果脚本必须先 cd 到某个目录：用 `TaskSpec.cwd`，不要在命令里硬拼 `cd`（旧写法保留作参考）。
+6. 如果脚本必须先 cd 到某个目录：用 `TaskSpec.cwd`，不要在命令里硬拼 `cd`（旧写法保留作参考）；
+7. 可选：如果同卡多任务并行或 NVML 无法按进程归因，任务可写 `<workdir>/resource_monitor/self_report.json`，内容为 `{"peak_vram": <bytes>}`；不写也能运行，Runner 会使用整卡 delta 近似或标 unknown。
 
 ### 2.4 任务/实验目录布局
 
@@ -134,6 +135,9 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
     trial-000123/                   # experiment_dir：bash 产物
       .orchestrator/                # task_dir：config/result/monitor/logs
         result.json
+        resource_monitor/
+          summary.json
+          self_report.json          # 可选，任务自报 VRAM 峰值
 ```
 
 - `base_dir: null` → 配置文件目录；相对 `experiment_root` / `sys_path` / task `cwd` 都以它为准；
@@ -152,6 +156,17 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 {"status": "failed", "error_type": "your_error", "error_message": "..."}
 ```
 
+可选的显存自报文件（推荐同卡多任务或任务自身多 GPU 进程时使用）：
+
+```json
+{"peak_vram": 123456789}
+```
+
+- 路径：`<workdir>/resource_monitor/self_report.json`（Runner 也注入 `ORCH_SELF_REPORT_PATH`）；
+- 单位：字节；`peak_vram_bytes` 可作为同义字段；
+- 不写：不报错，使用整卡 device-delta 近似；无法归因时 summary/index 的显存峰值是 `null`/unknown，不会写成 0；
+- 写但格式非法：Runner 记录 warning，忽略该文件，任务继续。
+
 ### 2.5 Runner 注入的环境变量
 
 | 变量 | 含义 |
@@ -163,6 +178,7 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 | `ORCH_CWD` | 实际 Popen cwd |
 | `ORCH_RESULT_PATH` | `result.json` 路径 |
 | `ORCH_DEVICE_ID` | 分配的卡 id |
+| `ORCH_SELF_REPORT_PATH` | 可选显存自报文件路径 |
 | `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` | 设备可见性；只设置一次 |
 
 ### 2.6 编排器配置
@@ -173,6 +189,7 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 - `study.storage` / `study.name` / `study.direction`
 - `source.module` / `build_task` / `family` / `config_format`
 - `base_dir`（相对路径基准）
+- `scheduler.placement_policy`（见下）
 - `host_mem`（按机器校准）
 - `dashboard`（如需要）
 
@@ -180,6 +197,14 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 
 - **Optuna/TPE**：`source.kind: optuna`、`source.suggest`；`target_trials` / `increment_trials` 最多一个非 null（或都为 null 无上限）；`count_mode` / `max_asked`；`cold_start.per_device`。
 - **网格**：`source.kind: grid`、`source.grid`、`source.replicates`；`target_trials` / `increment_trials` 都留 null；默认 ramp，设置 `cold_start.enabled=true` 且 `per_device>0` 可改用 K 轮冷启动。
+
+选卡策略 `scheduler.placement_policy`（只影响放得下的卡之间的选择）：
+
+- `least_loaded`（默认）：剩余显存最大（实测 used 与运行中预留取较大值）；
+- `best_fit`：剩余最小但放得下；
+- `first_fit`：device index 最小的可放卡；
+- `round_robin`：设备轮转；
+- `by_utilization`：GPU 利用率最低，无利用率数据时回退 `least_loaded`。
 
 ### 2.7 Python 环境
 
@@ -329,6 +354,8 @@ increment_trials: null
 | Dashboard 基础 | 无任务详情交互/复杂图表 | 当前够看运行状态；后续增强 |
 | 短任务监控可能采不到峰值 | 极短任务资源估计偏低 | 任务有最短时长，或调小采样间隔 |
 | 进程 daemon 化会逃逸 | 监控/清理丢失 | 流水线根进程要 wait 所有子进程，不要 nohup/daemon |
+| 容器内进程 PID 与 NVML 不一致 | per-process 显存无法直接归因 | 默认用整卡 delta（仅单 GPU 进程）；同卡多任务写 `self_report.json` |
+| 显存无法归因 | 记录 unknown，predictor 用估计值 | 不要假装是 0；必要时任务自报峰值 |
 
 ## 6. 最小接入 checklist
 
@@ -338,7 +365,9 @@ increment_trials: null
 - [ ] 任务命令读 config、写 `result.json`
 - [ ] 业务产物写到 `experiment_dir`
 - [ ] 设备只通过 env 给，任务内用相对索引
+- [ ] 同卡多任务或任务自身多 GPU 进程时，考虑写 `self_report.json`（可选）
 - [ ] 需要固定执行目录时设 `TaskSpec.cwd`（相对 `base_dir`）
+- [ ] 确认 `scheduler.placement_policy` 与负载匹配（默认 `least_loaded`）
 - [ ] Optuna：明确 `target_trials`（累计）或 `increment_trials`（增量），最多一个非 null
 - [ ] 网格：`target_trials`/`increment_trials` 都留 null，设置 `replicates`，确认 `grid()` 非空
 - [ ] 任务进程树在根进程退出前结束（不要 daemon）

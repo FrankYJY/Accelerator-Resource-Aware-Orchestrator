@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 38 passed |
+| `python -m pytest -q` | 49 passed |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -29,8 +29,17 @@
 | `test_grid_source_runs_with_ramp` | 通过；双 CPU 伪设备 ramp 后跑完 3 格，target_mode=source |
 | `test_grid_source_uses_cold_start_when_enabled` | 通过；网格显式启用 cold_start 后优先于 ramp，3 格全部 COMPLETE |
 | `test_grid_cold_start_still_skips_never_fits` | 通过；网格冷启动期间仍将不可能放置的格子记 PRUNED，不强行启动 |
+| `test_task_monitor_uses_device_delta_with_single_gpu_process` | 通过；整卡 used 基线 + 单 GPU 进程时 vram=delta |
+| `test_task_monitor_marks_multiple_gpu_processes_unknown` | 通过；多 GPU 进程时 vram=null/source=unknown |
+| `test_vram_summary_does_not_coerce_unknown_to_zero` | 通过；summary peak=null，known/unknown 样本计数正确 |
+| `test_runner_prefers_task_self_reported_vram` | 通过；self_report peak 覆盖 summary，并写回 summary.json |
+| `test_unknown_vram_uses_estimate_not_zero` | 通过；unknown 记录 peak=准入估计、vram_known=false |
+| `test_placement_policies` / tie-break / fallback | 通过；least_loaded / best_fit / first_fit / round_robin / by_utilization 行为符合定义 |
+| `test_least_loaded_accounts_for_running_allocations` | 通过；运行中任务预留后选择另一张更空的卡 |
+| `test_invalid_placement_policy` | 通过；非法策略校验失败 |
+| `test_unavailable_device_memory_is_unknown_not_zero` | 通过；NVML 不可用时 device_memory/device_used_vram 返回 None |
 | `python -m compileall -q orchestrator examples` | OK |
-| `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]` |
+| `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]`、`scheduler.placement_policy=least_loaded` |
 | `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
 | `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；再次运行 0 新 trial |
 | 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
@@ -51,6 +60,7 @@
 ### 未验证
 
 - NVIDIA 实卡 NVML 路径（本机无 GPU；代码按 NVML 接口实现）。
+- 容器内 Tesla V100 的 device-delta 实测值、同卡多任务 self-report 精度，以及 7 卡 `least_loaded` 的 14 任务分布验收（只用 fake/FakeGpu 单元测试覆盖逻辑）。
 - 昇腾 DCMI/npu-smi 采样（目前只有 `ASCEND_RT_VISIBLE_DEVICES` 接口）。
 - Linux cgroup v2 / Windows Job Object 硬隔离。
 - 多机、多卡任务、环节级编排。

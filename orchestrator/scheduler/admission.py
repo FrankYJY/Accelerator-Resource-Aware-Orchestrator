@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from ..types import DeviceInfo, ResourceDemand
 
@@ -33,13 +33,19 @@ class AdmissionController:
         host_total_bytes: int,
         host_available_bytes: int,
         host_reserve_bytes: int,
+        placement_policy: str = "least_loaded",
     ) -> None:
+        if placement_policy not in POLICY_REGISTRY:
+            allowed = ", ".join(sorted(POLICY_REGISTRY))
+            raise ValueError(f"unknown placement_policy={placement_policy!r}; use one of: {allowed}")
         self.devices: dict[str, DeviceInfo] = {d.device_id: d for d in devices}
         self.host_total_bytes = int(host_total_bytes)
         self.host_available_bytes = int(host_available_bytes)
         self.host_reserve_bytes = int(host_reserve_bytes)
         self.has_vram_devices = any(int(d.total_vram_bytes) > 0 for d in devices)
         self.last_snapshot_ts: float | None = None
+        self.placement_policy = str(placement_policy)
+        self._rr_cursor = 0
 
     # ------------------------------------------------------------------
     def update_system(self, snapshot: dict[str, Any] | None) -> None:
@@ -90,6 +96,7 @@ class AdmissionController:
         est = self._running_vram_on(device_id, running)
         used = max(int(info.used_vram_bytes), int(est))
         return max(0, int(info.total_vram_bytes) - used)
+
 
     def host_free_now(self) -> int:
         return max(0, self.host_available_bytes - self.host_reserve_bytes)
@@ -170,16 +177,19 @@ class AdmissionController:
         running: Iterable[RunningAllocation],
         host_extra: int = 0,
     ) -> str | None:
+        """Choose one fitting device according to ``placement_policy``.
+
+        Admission checks (free VRAM and host reserve) are unchanged; the
+        policy only decides among devices that already fit.
+        """
         running = list(running)
-        candidates: list[tuple[int, str]] = []
-        for device_id in self.devices:
-            if self.can_place_now(demand, device_id, running, host_extra=host_extra):
-                candidates.append((self.free_now(device_id, running), device_id))
+        candidates: list[tuple[DeviceInfo, int]] = []
+        for device in self.devices.values():
+            if self.can_place_now(demand, device.device_id, running, host_extra=host_extra):
+                candidates.append((device, self.free_now(device.device_id, running)))
         if not candidates:
             return None
-        # Best-fit: leave the largest contiguous free space as large as possible.
-        candidates.sort(key=lambda item: item[0])
-        return candidates[0][1]
+        return POLICY_REGISTRY[self.placement_policy](self, candidates)
 
     def snapshot(self, running: Iterable[RunningAllocation]) -> dict[str, Any]:
         running = list(running)
@@ -198,3 +208,80 @@ class AdmissionController:
             "host_reserve_bytes": self.host_reserve_bytes,
             "devices": devices,
         }
+
+
+PlacementPolicy = Callable[
+    ["AdmissionController", list[tuple[DeviceInfo, int]]], str
+]
+
+
+def _least_loaded(
+    controller: AdmissionController,
+    candidates: list[tuple[DeviceInfo, int]],
+) -> str:
+    # Most free VRAM first. free_now uses measured NVML usage as a floor and
+    # reserves running-task estimates, so tasks distribute before the next
+    # system sample arrives. Tie by configured device index.
+    device, _ = max(candidates, key=lambda item: (item[1], -item[0].index))
+    return device.device_id
+
+
+def _best_fit(
+    controller: AdmissionController,
+    candidates: list[tuple[DeviceInfo, int]],
+) -> str:
+    # Smallest free VRAM that still fits; tie by configured device index.
+    device, _ = min(candidates, key=lambda item: (item[1], item[0].index))
+    return device.device_id
+
+
+def _first_fit(
+    controller: AdmissionController,
+    candidates: list[tuple[DeviceInfo, int]],
+) -> str:
+    # "First" means lowest device index that fits, independent of config
+    # insertion order, so the result is deterministic.
+    device, _ = min(candidates, key=lambda item: item[0].index)
+    return device.device_id
+
+
+def _round_robin(
+    controller: AdmissionController,
+    candidates: list[tuple[DeviceInfo, int]],
+) -> str:
+    devices = list(controller.devices.values())
+    candidate_ids = {device.device_id for device, _ in candidates}
+    start = controller._rr_cursor % len(devices)
+    for offset in range(len(devices)):
+        index = (start + offset) % len(devices)
+        device = devices[index]
+        if device.device_id in candidate_ids:
+            controller._rr_cursor = (index + 1) % len(devices)
+            return device.device_id
+    return candidates[0][0].device_id
+
+
+def _by_utilization(
+    controller: AdmissionController,
+    candidates: list[tuple[DeviceInfo, int]],
+) -> str:
+    known = [
+        (device, free)
+        for device, free in candidates
+        if device.utilization is not None
+    ]
+    if not known:
+        # No NVML utilization data: least_loaded is the safest deterministic
+        # fallback rather than pinning everything to device index 0.
+        return _least_loaded(controller, candidates)
+    device, _ = min(known, key=lambda item: (float(item[0].utilization), item[0].index))
+    return device.device_id
+
+
+POLICY_REGISTRY: dict[str, PlacementPolicy] = {
+    "least_loaded": _least_loaded,
+    "best_fit": _best_fit,
+    "first_fit": _first_fit,
+    "round_robin": _round_robin,
+    "by_utilization": _by_utilization,
+}

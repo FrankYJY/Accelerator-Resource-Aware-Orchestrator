@@ -64,6 +64,7 @@ Optuna/TPE 至少修改：
 - `study.storage` / `study.name` / `study.direction`；
 - `base_dir`（相对路径基准；null = 配置文件目录）；
 - `source.module` / `suggest` / `build_task` / `family` / `config_format` / `sys_path`；
+- `scheduler.placement_policy`：`least_loaded`（默认）/ `best_fit` / `first_fit` / `round_robin` / `by_utilization`；
 - `target_trials`（study 累计）/ `increment_trials`（本次增量），最多一个非 null；两个 null = 无上限；
 - `count_mode` / `max_asked`；
 - `min_start_interval_s`（两次任务启动的全局最小间隔；0=不限制）；
@@ -75,6 +76,8 @@ Optuna/TPE 至少修改：
 
 字段枚举/范围见两个配置文件的注释；`orchestrator.config.validate()` 会拒绝明显非法值。
 
+容器内任务显存默认用整卡 delta；同卡多任务或任务自身多 GPU 进程时，任务可在结束前写 `ORCH_SELF_REPORT_PATH` 指向的 `self_report.json`（`{"peak_vram": bytes}`）。这是可选项，不写也能运行；无法归因时记 unknown，不写 0。
+
 同一 `experiment_root` 同时只能跑一个 core；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出。PID 活着但心跳过期时默认拒绝，确认后可加 `--force` 接管。
 
 ## 4. 验证
@@ -82,7 +85,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：38 passed（以当前代码为准）
+# 期望：49 passed（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples

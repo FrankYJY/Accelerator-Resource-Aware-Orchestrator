@@ -119,6 +119,31 @@ class GpuBackend:
     def device_stats(self) -> list[dict[str, Any]]:
         return [d.to_dict() for d in self.list_devices()]
 
+    def device_memory(self, device_id: str) -> tuple[int, int] | None:
+        """Return ``(used_bytes, total_bytes)`` for one device.
+
+        This is a whole-device NVML query and does not depend on process PID
+        namespaces, so it works from inside containers. ``None`` means the
+        device or NVML is unavailable; callers must not turn that into 0.
+        """
+        with self._lock:
+            if not self.available or self._nvml is None:
+                return None
+            found = self._handle_for(device_id)
+            if found is None:
+                return None
+            _, handle = found
+            try:
+                mem = self._nvml.nvmlDeviceGetMemoryInfo(handle)
+                return int(mem.used), int(mem.total)
+            except Exception:
+                return None
+
+    def device_used_vram(self, device_id: str) -> int | None:
+        """Whole-device used VRAM in bytes, or None when unavailable."""
+        memory = self.device_memory(device_id)
+        return memory[0] if memory is not None else None
+
     def process_memory(self, device_id: str) -> dict[int, int]:
         """Return {pid: used_vram_bytes} for one device, best effort."""
         with self._lock:

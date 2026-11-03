@@ -70,3 +70,87 @@ def test_host_mem_reserve_formula() -> None:
     assert host_mem_reserve_bytes(64 * GIB, cfg) == 5 * GIB
     assert host_mem_reserve_bytes(128 * GIB, cfg) == int(6.4 * GIB)
     assert host_mem_reserve_bytes(512 * GIB, cfg) == int(25.6 * GIB)
+
+
+def _multi_device_controller(policy: str) -> AdmissionController:
+    devices = [
+        DeviceInfo("d0", 0, "g0", 24 * GIB, 20 * GIB, utilization=90.0),
+        DeviceInfo("d1", 1, "g1", 24 * GIB, 4 * GIB, utilization=10.0),
+        DeviceInfo("d2", 2, "g2", 24 * GIB, 12 * GIB, utilization=50.0),
+    ]
+    return AdmissionController(
+        devices=devices,
+        host_total_bytes=64 * GIB,
+        host_available_bytes=32 * GIB,
+        host_reserve_bytes=5 * GIB,
+        placement_policy=policy,
+    )
+
+
+def test_placement_policies() -> None:
+    demand = ResourceDemand(vram_bytes=2 * GIB)
+    assert _multi_device_controller("least_loaded").choose_device(demand, []) == "d1"
+    assert _multi_device_controller("best_fit").choose_device(demand, []) == "d0"
+    assert _multi_device_controller("first_fit").choose_device(demand, []) == "d0"
+    assert _multi_device_controller("by_utilization").choose_device(demand, []) == "d1"
+
+    round_robin = _multi_device_controller("round_robin")
+    assert [round_robin.choose_device(demand, []) for _ in range(4)] == [
+        "d0",
+        "d1",
+        "d2",
+        "d0",
+    ]
+
+
+def test_least_loaded_accounts_for_running_allocations() -> None:
+    devices = [
+        DeviceInfo("d0", 0, "g0", 24 * GIB, 0),
+        DeviceInfo("d1", 1, "g1", 24 * GIB, 0),
+    ]
+    controller = AdmissionController(
+        devices=devices,
+        host_total_bytes=64 * GIB,
+        host_available_bytes=32 * GIB,
+        host_reserve_bytes=5 * GIB,
+        placement_policy="least_loaded",
+    )
+    running = [
+        RunningAllocation(
+            task_id="running",
+            device_id="d0",
+            demand=ResourceDemand(vram_bytes=10 * GIB),
+        )
+    ]
+    assert controller.choose_device(ResourceDemand(vram_bytes=1 * GIB), running) == "d1"
+
+
+def test_placement_tie_breaks_by_device_index() -> None:
+    devices = [
+        DeviceInfo("d1", 1, "g1", 24 * GIB, 4 * GIB),
+        DeviceInfo("d0", 0, "g0", 24 * GIB, 4 * GIB),
+    ]
+    controller = AdmissionController(
+        devices=devices,
+        host_total_bytes=64 * GIB,
+        host_available_bytes=32 * GIB,
+        host_reserve_bytes=5 * GIB,
+        placement_policy="least_loaded",
+    )
+    assert controller.choose_device(ResourceDemand(vram_bytes=1 * GIB), []) == "d0"
+
+
+def test_by_utilization_falls_back_to_least_loaded() -> None:
+    devices = [
+        DeviceInfo("d0", 0, "g0", 24 * GIB, 20 * GIB),
+        DeviceInfo("d1", 1, "g1", 24 * GIB, 4 * GIB),
+    ]
+    controller = AdmissionController(
+        devices=devices,
+        host_total_bytes=64 * GIB,
+        host_available_bytes=32 * GIB,
+        host_reserve_bytes=5 * GIB,
+        placement_policy="by_utilization",
+    )
+    # Both utilization values are None; least_loaded chooses d1 (more free).
+    assert controller.choose_device(ResourceDemand(vram_bytes=1 * GIB), []) == "d1"

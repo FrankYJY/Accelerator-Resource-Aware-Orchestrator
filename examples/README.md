@@ -162,6 +162,7 @@ python -m orchestrator.run --config my_grid.yaml
 | `ORCH_CWD` | 实际 Popen cwd |
 | `ORCH_RESULT_PATH` | `result.json` 路径 |
 | `ORCH_DEVICE_ID` | 分配的卡 id |
+| `ORCH_SELF_REPORT_PATH` | 可选显存自报文件路径 |
 | `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` | 设备可见性；只设置一次 |
 
 ## result.json
@@ -174,12 +175,32 @@ python -m orchestrator.run --config my_grid.yaml
 
 失败时写 `status=failed`/`error_type`，退出码非 0；Runner 读不到文件也会判失败。
 
+### 可选：自报显存峰值
+
+如果同卡多任务并行，或任务自身有多个 GPU 进程，整卡 delta 无法可靠归因；任务可以在结束时写：
+
+```json
+{"peak_vram": 123456789}
+```
+
+到 `ORCH_SELF_REPORT_PATH`（即 `<workdir>/resource_monitor/self_report.json`，单位字节）。Runner 优先采信；不写也能运行，无法归因时显存记为 unknown/null，不会写成 0。
+
 ## 目标与 active-run
 
 - `target_trials`：study 累计目标；`increment_trials`：本次增量；**最多一个非 null**；
 - 两个都 null：无上限，`Ctrl+C` 一次或写 `<experiment_root>/orchestrator/stop` 停；
 - 同一 `experiment_root` 同时只允许一个 core；启动会检测 `active_run.json`；
 - PID 活着但心跳过期默认拒绝，确认后加 `--force`。
+
+## 选卡策略
+
+`scheduler.placement_policy` 只决定“放得下的卡里选哪张”：
+
+- `least_loaded`（默认）：剩余显存最大（实测 used 与运行中预留取较大值）；
+- `best_fit`：剩余最小但放得下；
+- `first_fit`：device index 最小的可放卡；
+- `round_robin`：轮转；
+- `by_utilization`：GPU 利用率最低，无数据时回退 `least_loaded`。
 
 ## 流水线设计约束
 

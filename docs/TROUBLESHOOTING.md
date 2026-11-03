@@ -20,6 +20,8 @@
 | 任务 `missing_result` | 任务 `logs/stderr.log`；`ORCH_RESULT_PATH` | 任务没写 `result.json`；相对路径错；见 §2.3 |
 | 任务 `nonzero_exit` | 任务 stdout/stderr；退出码 | 任务自身失败；看日志 |
 | `vram_oom` | `index.jsonl` 的 `peaks.vram_bytes`；`nvidia-smi` | 预测偏低或同卡任务过多；见 §2.4 |
+| 任务显存峰值全 0 / unknown | `summary.json` 的 `vram_bytes.source` | 容器 PID 不匹配/同卡多进程；写 self-report 或看 §2.4 |
+| 总是选第一张卡 / 多卡不均衡 | `state.json` 的 `scheduler.placement_policy` | 默认应为 `least_loaded`；见 §2.23 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -92,11 +94,19 @@ python -m pip install -e /path/to/your_project
 - 是否退出码非 0；
 - 是否 OOM/被杀，任务没机会写结果。
 
-### 2.4 `vram_oom`
+### 2.4 `vram_oom` / 任务显存为 0 或 unknown
 
-- 看 `index.jsonl` 的 `peaks.vram_bytes` 和 `estimate`；
+- 看 `index.jsonl` 的 `peaks.vram_bytes`、`vram_source` 和 `estimate`；
+- 看任务 `summary.json` 的 `vram_bytes.source`：
+  - `self_report`：任务自报峰值，优先采信；
+  - `nvml_delta`：整卡 used 增量，仅在该卡只有一个 GPU 进程时使用；
+  - `unknown` / `peak: null`：无法归因，**不是 0**；predictor 会使用准入估计，不会把任务当成低占用。
+- 容器内 per-process NVML PID 与容器 PID namespace 不一致是已知限制；不要尝试用容器内 PID 匹配宿主进程。任务可在结束前写 `ORCH_SELF_REPORT_PATH`（`<workdir>/resource_monitor/self_report.json`）：
+  ```json
+  {"peak_vram": 123456789}
+  ```
 - 预测偏低时，提高 `predictor.safety_factor`，或积累更多冷启动样本；
-- 当前没有 `max_tasks_per_gpu` 参数；临时可把配置 `devices[].total_vram_bytes` 调小来减少同卡装箱（谨慎，会降低吞吐）；
+- 多卡不均衡时先确认 `scheduler.placement_policy`；默认 `least_loaded`。当前没有 `max_tasks_per_gpu` 参数；临时可把配置 `devices[].total_vram_bytes` 调小来减少同卡装箱（谨慎，会降低吞吐）；
 - 显存 OOM 只影响单个任务；失败会作为删失样本回灌预测器；
 - 昇腾/实卡 NVML 未验证，先在目标机器小规模测试。
 
@@ -247,6 +257,18 @@ another dispatcher appears to be running on this study root ...
 ### 2.22 Launcher 起来后很快退出
 
 如果 `target_trials`/`increment_trials` 很小、任务很短，core 可能在面板完成启动前就结束，launcher 会按设计收掉面板。这是正常行为；长实验不会。要验证面板，让 core 跑久一点或用 `--only-panels` 指向已有实验根目录。
+
+### 2.23 选卡策略
+
+`scheduler.placement_policy` 只决定“已经放得下的卡里选哪张”，不改变准入的显存/host 余量判断：
+
+- `least_loaded`（默认）：选剩余显存最大的卡（实测 used 与运行中预留取较大值）；推荐用于多卡均衡。
+- `best_fit`：选剩余最小但放得下；适合紧打包，但估算偏小时容易继续挤同一张卡。
+- `first_fit`：device index 最小的可放卡。
+- `round_robin`：设备轮转。
+- `by_utilization`：GPU 利用率最低；没有利用率数据时回退 `least_loaded`。
+
+看 `state.json` 的 `scheduler.placement_policy` 和 `decisions.jsonl` 的 `device_id` 确认实际选择。升级后默认从 `best_fit` 变为 `least_loaded`；需要旧行为时显式配置 `best_fit`。
 
 ## 3. 什么时候停下来升级问题
 

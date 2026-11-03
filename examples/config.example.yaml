@@ -54,6 +54,16 @@ source:
   #   - /abs/path/to/project
   sys_path: []
 
+scheduler:
+  # 放得下的卡中选哪张；准入的显存/host 余量判断不受影响。
+  # 枚举：
+  #   least_loaded  - 选剩余显存最大的卡（实测 used 与运行中预留取较大值；默认）
+  #   best_fit      - 选剩余显存最小但放得下的卡（紧打包）
+  #   first_fit     - device index 最小的可放卡
+  #   round_robin   - 设备轮转
+  #   by_utilization- 选 GPU 利用率最低的卡；无利用率数据时回退 least_loaded
+  placement_policy: least_loaded
+
 cold_start:
   # 是否启用冷启动阶段 A。
   enabled: true
@@ -74,6 +84,9 @@ host_mem:
   samples_below_hard: 3
 
 monitor:
+  # 任务显存默认用整卡 delta；同卡多任务/多 GPU 进程时任务可写
+  # <workdir>/resource_monitor/self_report.json（ORCH_SELF_REPORT_PATH）。
+  # 无法归因时记 unknown/null，不会写 0。
   # 采样间隔（秒）；取值 > 0。
   interval_s: 0.5
   # 每多少次采样 flush 一次；取值 >= 1。

@@ -79,6 +79,7 @@ class Dispatcher:
             host_total_bytes=self.host_total_bytes,
             host_available_bytes=self.host_available_bytes,
             host_reserve_bytes=self.host_reserve_bytes,
+            placement_policy=config.scheduler.placement_policy,
         )
 
         self.queue: list[PendingTask] = []
@@ -646,6 +647,10 @@ class Dispatcher:
             key: (summary.get(key) or {}).get("peak") if isinstance(summary.get(key), dict) else None
             for key in ("host_rss_bytes", "vram_bytes", "host_cpu_percent")
         }
+        vram_summary = summary.get("vram_bytes")
+        vram_source = (
+            vram_summary.get("source") if isinstance(vram_summary, dict) else None
+        )
         row = {
             "ts": now(),
             "task_id": result.task_id,
@@ -666,6 +671,7 @@ class Dispatcher:
                 else None
             ),
             "peaks": peaks,
+            "vram_source": vram_source,
             "estimate": estimate.to_dict() if estimate else None,
         }
         self._index_writer.write(row)
@@ -731,6 +737,7 @@ class Dispatcher:
                 "reserve_bytes": self.host_reserve_bytes,
             },
             "scheduler": {
+                "placement_policy": self.admission.placement_policy,
                 "min_start_interval_s": float(self.config.min_start_interval_s),
                 "last_start_ts": self._last_start_ts or None,
                 "next_start_ts": (

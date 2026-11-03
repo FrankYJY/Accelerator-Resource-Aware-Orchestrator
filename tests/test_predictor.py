@@ -65,6 +65,30 @@ def test_quantile_and_reload(tmp_path: Path) -> None:
     assert est2.demand.host_mem_bytes == est.demand.host_mem_bytes
 
 
+def test_unknown_vram_uses_estimate_not_zero(tmp_path: Path) -> None:
+    predictor = HistoryPredictor(PredictorConfig(), tmp_path)
+    spec = _spec(tmp_path, 4)
+    used = ResourceEstimate(ResourceDemand(vram_bytes=500 * MIB, host_mem_bytes=600 * MIB))
+    result = TaskResult(
+        task_id=spec.task_id,
+        status=TaskStatus.SUCCEEDED,
+        objectives=(1.0,),
+        workdir=spec.workdir,
+        resource_summary={
+            "host_rss_bytes": {"peak": 200 * MIB},
+            "vram_bytes": {"peak": None, "source": "unknown"},
+        },
+        family=spec.family,
+    )
+    predictor.record(result, spec, used)
+    record = predictor.store.all()[-1]
+    assert record.peak_vram == 500 * MIB
+    assert record.vram_known is False
+    assert record.vram_source == "unknown"
+    est = predictor.estimate(spec)
+    assert est.demand.vram_bytes >= 500 * MIB
+
+
 def test_failure_is_censored(tmp_path: Path) -> None:
     predictor = HistoryPredictor(PredictorConfig(), tmp_path)
     spec = _spec(tmp_path, 3)

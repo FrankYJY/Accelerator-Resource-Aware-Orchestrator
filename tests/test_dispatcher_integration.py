@@ -124,6 +124,7 @@ def test_grid_source_runs_with_ramp(tmp_path: Path) -> None:
     assert all(t.state.name == "COMPLETE" for t in source.study.trials)
     state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
     assert state["target_mode"] == "source"
+    assert state["scheduler"]["placement_policy"] == "least_loaded"
     assert state["scheduler"]["ramp_one_per_device"] is True
     assert state["scheduler"]["ramp_done"] is True
     source.close()

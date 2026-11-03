@@ -81,6 +81,16 @@ Monitor
 - 覆盖语义：终态（COMPLETE/FAIL/PRUNED）即算覆盖；续跑扫描 study 的 `phase=grid` + `replicate`/`grid_key`，跳过终态；RUNNING 由 active-run 自动标 FAIL。
 - 监控/任务目录/资源面板与 optuna 模式相同；旧 TPE 模式不变。
 
+### 3.4 选卡策略
+
+- `scheduler.placement_policy` 控制“已经放得下的卡中选哪张”，不改变 `can_place_now` 的显存/host 余量判断。
+- `least_loaded`（默认）：选剩余显存最大的卡；`free_now` 以实测 NVML used 为下限，并预留运行中任务估计，估算偏小或为 unknown 时也能把任务摊开。
+- `best_fit`：选剩余显存最小但放得下的卡，紧打包。
+- `first_fit`：选 device index 最小且放得下的卡。
+- `round_robin`：设备轮转；其他策略按 device index 升序做确定性 tie-break。
+- `by_utilization`：选 GPU 利用率最低的卡；无利用率数据时回退 `least_loaded`。
+- 策略注册在 `AdmissionController` 的 `POLICY_REGISTRY`；配置非法值启动即报错。
+
 ## 4. 监控
 
 ### 4.1 数据布局
@@ -94,8 +104,9 @@ Monitor
     logs/
     resource_monitor/
         meta.json    # task_id, trial_id, config hash, device uuid, start/end, status, error_type
-        samples.jsonl# 原始采样
-        summary.json # 每资源 peak/mean/p95/p99
+        samples.jsonl# 原始采样；vram_bytes 可为 null（unknown），不会写成 0
+        summary.json # 每资源 peak/mean/p95/p99；vram_bytes.source 标明来源
+        self_report.json # 可选：任务自报 {"peak_vram": bytes}，Runner 优先采信
 ```
 
 实验根目录：
@@ -115,6 +126,9 @@ Monitor
 - 汇总 = index（一任务一行）+ 每任务 summary；原始数据留在任务目录。
 - 原始数据用 JSONL，追加写、批量 flush；任务被 kill 时最多丢最后几秒。
 - 采样 1s 级；长任务事后可降采样。
+- 任务级显存：Runner 在 Popen 前取整卡 used 基线，TaskMonitor 采样 `max(0, now - baseline)`；只有当该卡 NVML GPU 进程数恰好为 1 时才采信，否则 `vram_bytes=null` / `source=unknown`。
+- 任务可以写 `<workdir>/resource_monitor/self_report.json`（`ORCH_SELF_REPORT_PATH`），提供 `{"peak_vram": bytes}`；Runner 在任务结束后优先用自报峰值覆盖 monitor 的近似值。
+- 没有真实测量时，predictor 用准入估计而不是 0，并记录 `vram_known=false`；宁可保守，不把 unknown 当成低占用。
 - 监控数据不写入 Optuna SQLite。
 - 备注：RSS 求和会重复计算共享页，作为近似；后续 cgroup 更准。
 

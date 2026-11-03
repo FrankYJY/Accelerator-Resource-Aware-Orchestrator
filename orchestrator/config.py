@@ -82,6 +82,17 @@ class DashboardConfig:
     interval_s: float = 2.0
 
 
+PLACEMENT_POLICIES = frozenset(
+    {"least_loaded", "best_fit", "first_fit", "round_robin", "by_utilization"}
+)
+
+
+@dataclass
+class SchedulerConfig:
+    # Which fitting device to choose; admission margin checks are unchanged.
+    placement_policy: str = "least_loaded"
+
+
 @dataclass
 class OrchestratorConfig:
     experiment_root: Path
@@ -90,6 +101,7 @@ class OrchestratorConfig:
     base_dir: Path | None = None
     study: StudyConfig = field(default_factory=StudyConfig)
     source: SourceConfig = field(default_factory=SourceConfig)
+    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
     cold_start: ColdStartConfig = field(default_factory=ColdStartConfig)
     host_mem: HostMemConfig = field(default_factory=HostMemConfig)
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
@@ -161,6 +173,12 @@ class OrchestratorConfig:
             raise ValueError("source.config_format must be 'json' or 'yaml'")
         if not isinstance(self.source.sys_path, list):
             raise ValueError("source.sys_path must be a list of directories")
+
+        if self.scheduler.placement_policy not in PLACEMENT_POLICIES:
+            allowed = ", ".join(sorted(PLACEMENT_POLICIES))
+            raise ValueError(
+                f"scheduler.placement_policy must be one of: {allowed}"
+            )
 
         if self.cold_start.per_device < 0:
             raise ValueError("cold_start.per_device must be >= 0")
@@ -332,6 +350,11 @@ def load_config(path: str | Path) -> OrchestratorConfig:
         sys_path=source_sys_path,
     )
 
+    scheduler_data = data.get("scheduler") or {}
+    scheduler = SchedulerConfig(
+        placement_policy=str(scheduler_data.get("placement_policy", "least_loaded"))
+    )
+
     cold_data = data.get("cold_start") or {}
     cold_start = ColdStartConfig(
         enabled=bool(cold_data.get("enabled", True)),
@@ -382,6 +405,7 @@ def load_config(path: str | Path) -> OrchestratorConfig:
         base_dir=base,
         study=study,
         source=source,
+        scheduler=scheduler,
         cold_start=cold_start,
         host_mem=host_mem,
         monitor=monitor,

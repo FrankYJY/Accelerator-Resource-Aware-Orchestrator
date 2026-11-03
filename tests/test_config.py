@@ -7,6 +7,7 @@ import pytest
 from orchestrator.config import (
     HostMemConfig,
     OrchestratorConfig,
+    SchedulerConfig,
     SourceConfig,
     StudyConfig,
     load_config,
@@ -19,6 +20,7 @@ def test_yaml_example_loads_and_validates() -> None:
     cfg = load_config(REPO / "examples" / "config.example.yaml")
     assert cfg.source.kind == "optuna"
     assert cfg.source.config_format == "json"
+    assert cfg.scheduler.placement_policy == "least_loaded"
     assert cfg.cold_start.per_device == 1
     assert cfg.dashboard.resource_port == 8010
     assert cfg.dashboard.hpo_port == 8011
@@ -32,6 +34,7 @@ def test_grid_yaml_example_loads_and_validates() -> None:
     assert cfg.source.module == "examples.fake_grid"
     assert cfg.source.grid == "grid"
     assert cfg.source.replicates == 2
+    assert cfg.scheduler.placement_policy == "least_loaded"
     assert cfg.target_trials is None
     assert cfg.increment_trials is None
 
@@ -39,6 +42,15 @@ def test_grid_yaml_example_loads_and_validates() -> None:
 def test_invalid_count_mode(tmp_path: Path) -> None:
     cfg = OrchestratorConfig(experiment_root=tmp_path, count_mode="bad")
     with pytest.raises(ValueError, match="count_mode"):
+        cfg.validate()
+
+
+def test_invalid_placement_policy(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        scheduler=SchedulerConfig(placement_policy="bad"),
+    )
+    with pytest.raises(ValueError, match="placement_policy"):
         cfg.validate()
 
 

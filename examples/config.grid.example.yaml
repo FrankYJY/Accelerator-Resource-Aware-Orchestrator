@@ -25,6 +25,10 @@ source:
   replicates: 2
   sys_path: []
 
+scheduler:
+  # 枚举：least_loaded | best_fit | first_fit | round_robin | by_utilization
+  placement_policy: least_loaded
+
 # 网格模式由 source 枚举完自然结束；target/increment 留空。
 target_trials: null
 increment_trials: null

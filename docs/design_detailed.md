@@ -126,6 +126,16 @@ host 内存：
 - 其他卡仍可回填，保留吞吐；
 - host 内存是全局资源，必须和显存一起进不变量。
 
+选卡策略（`scheduler.placement_policy`）只作用于“已经通过准入的卡”：
+
+- `least_loaded`（默认）：按 `F_now(d)` 选最大剩余显存；`F_now` 以实测 used 为下限并预留运行中任务估计，避免估算偏小或 unknown 时持续挤满一张卡；
+- `best_fit`：选最小可放剩余显存，适合紧打包；
+- `first_fit`：device index 最小的可放卡；
+- `round_robin`：设备轮转；
+- `by_utilization`：选 NVML 利用率最低；没有利用率数据时回退 `least_loaded`；
+- 除 round-robin 外，tie-break 统一按 device index 升序；`can_place_now` 的余量判断不变。
+- 旧版本的紧打包行为对应 `best_fit`；升级后需要保留旧行为时显式配置 `scheduler.placement_policy: best_fit`。
+
 ### 4.2 一卡多任务
 
 - 硬约束：每卡显存（含每个进程的 CUDA context 开销）、全局 host 内存。
@@ -206,6 +216,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
   2. 同族样本 → max × safety（默认 1.15）；
   3. 无样本 → 默认值（host 1 GiB，vram 1 GiB，可配置）。
 - 失败样本：`vram_oom` / `host_oom_guard` 作为删失下界，取 `max(观测峰值, 当时估计)`，置信度降低。
+- 任务显存无法归因（容器 PID 不匹配、同卡多进程且无 self-report）：记录 `vram_known=false`，peak 用当时准入估计，不写 0。
 - 输出 `ResourceDemand + confidence + source`；可行性由调度器结合设备状态判断。
 - 不预测时长；时长只记录统计。
 - 为什么先不用 ML：冷启动数据少，分位数/规则更稳、可解释；几百条样本后可上 LightGBM/kNN，输入配置特征 + 外部负载。
@@ -217,6 +228,12 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - **TaskMonitor**（Runner 内）：采自己的进程树，写任务目录；任务结束写 summary。
 - **SystemMonitor**（Dispatcher 内）：采 host CPU/内存、每卡 total/used/util，写实验根目录；提供最新快照给调度器。
 - 同一个 Monitor 模块，两种用法；不另起第二套全局 per-task monitor。
+- 任务级 VRAM 归因（容器 PID namespace 兼容）：
+  - Runner 在 Popen 前读取目标卡整卡 used 作为 baseline；
+  - TaskMonitor 采 `delta = now_used - baseline`，仅当该卡 NVML GPU 进程数恰好为 1 时采信；
+  - 多 GPU 进程时 `vram_bytes=null`、`vram_source=unknown`，不写 0；
+  - 任务可选写 `<workdir>/resource_monitor/self_report.json` 的 `{"peak_vram": bytes}`，Runner 在 summary 中优先使用自报峰值。
+- 没有测量值时，predictor 记录估计值并标 `vram_known=false`，后续估算不会把 unknown 当成 0。
 
 ### 6.2 数据布局
 
@@ -227,8 +244,9 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
     logs/
     resource_monitor/
         meta.json
-        samples.jsonl
-        summary.json
+        samples.jsonl       # vram_bytes 可为 null
+        summary.json        # vram_bytes.peak 可为 null；source 标明来源
+        self_report.json    # 可选，任务自报峰值
 
 <experiment_root>/resource_monitor/
     system.jsonl
@@ -241,8 +259,9 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 ```
 
 - `meta.json`：task/trial id、family、config hash、device uuid、start/end、status、error_type。
-- `samples.jsonl`：1s 采样；进程树 RSS/CPU、本任务显存。
-- `summary.json`：peak/mean/p95/p99、样本数、时长。
+- `samples.jsonl`：1s 采样；进程树 RSS/CPU、本任务显存（`vram_bytes=null` 表示无法归因）。
+- `summary.json`：peak/mean/p95/p99、样本数、时长；`vram_bytes` 含 `source`、`known_samples`、`unknown_samples`，peak 可为 null。
+- `self_report.json`：可选任务契约；`peak_vram` 为字节数，有则优先于 NVML delta。
 - `system.jsonl`：host、每卡 total/used/util；外部占用由调度器结合运行任务估算。
 - `index.jsonl`：一任务一行，dispatcher 单写者。
 - `state.json`：队列、运行中、计数、设备、host、看门狗、冷启动剩余；原子写（temp + replace）。
@@ -252,6 +271,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - 1s 采样；pynvml + psutil 常驻，不起 `nvidia-smi` 子进程；批量 flush。
 - RSS 求和会重复计算共享页，作为近似；后续 cgroup 更准。
 - 外部显存：`max(0, NVML used - 我们运行任务估计)`；host 直接看 available。
+- 任务显存 delta 依赖“该卡仅一个 GPU 进程”；同卡多任务并行时由任务自报峰值补足，否则 unknown。
 - GPU 利用率/带宽通常只有设备级，per-process 归因只做近似观测。
 
 ### 6.4 host 内存看门狗
@@ -372,7 +392,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、38 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、49 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

@@ -127,6 +127,7 @@ class Runner:
             result_path = workdir / result_path
         self.spec.result_path = result_path
         result_path.parent.mkdir(parents=True, exist_ok=True)
+        monitor_dir = ensure_dir(workdir / "resource_monitor")
 
         env = os.environ.copy()
         env.update({str(k): str(v) for k, v in self.spec.env.items()})
@@ -146,9 +147,16 @@ class Runner:
         env["ORCH_CWD"] = str(run_cwd)
         env["ORCH_RESULT_PATH"] = str(result_path)
         env["ORCH_DEVICE_ID"] = self.device.device_id
+        env["ORCH_SELF_REPORT_PATH"] = str(monitor_dir / "self_report.json")
 
         stdout_fh = open(stdout_path, "w", encoding="utf-8")
         stderr_fh = open(stderr_path, "w", encoding="utf-8")
+        baseline_vram: int | None = None
+        if self.gpu is not None and self.device.kind == "cuda":
+            try:
+                baseline_vram = self.gpu.device_used_vram(self.device.device_id)
+            except Exception:
+                logger.debug("Could not capture VRAM baseline for %s", self.device.device_id)
         try:
             popen_kwargs: dict[str, Any] = {}
             if os.name != "nt":
@@ -192,6 +200,7 @@ class Runner:
                 gpu=self.gpu,
                 interval_s=self.monitor_config.interval_s,
                 flush_every_samples=self.monitor_config.flush_every_samples,
+                baseline_vram_bytes=baseline_vram,
             )
             self.monitor.start()
 
@@ -300,6 +309,65 @@ class Runner:
         summary = getattr(monitor, "summary", None)
         if not summary:
             summary = read_json(monitor.summary_path, None)
+        return self._merge_self_report(summary)
+
+    def _merge_self_report(
+        self, summary: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Prefer the task's optional self-reported VRAM peak over NVML delta.
+
+        Contract: ``<workdir>/resource_monitor/self_report.json`` with
+        ``{"peak_vram": <bytes>}`` (``peak_vram_bytes`` is accepted as an
+        alias). Invalid or missing files leave the monitor summary unchanged.
+        """
+        workdir = Path(self.spec.workdir)
+        report_path = workdir / "resource_monitor" / "self_report.json"
+        payload = read_json(report_path, None)
+        if payload is None:
+            return summary
+        if not isinstance(payload, dict):
+            logger.warning("Ignoring %s: self_report must be a JSON object", report_path)
+            return summary
+        raw = payload.get("peak_vram")
+        if raw is None:
+            raw = payload.get("peak_vram_bytes")
+        if isinstance(raw, bool):
+            raw = None
+        try:
+            peak = int(raw)
+            if peak < 0:
+                raise ValueError("negative peak")
+        except (TypeError, ValueError, OverflowError):
+            logger.warning("Ignoring %s: peak_vram must be a non-negative integer", report_path)
+            return summary
+
+        if summary is None:
+            summary = {
+                "task_id": self.spec.task_id,
+                "trial_id": self.spec.trial_id,
+                "family": self.spec.family,
+                "device_id": self.device.device_id,
+                "sample_count": 0,
+            }
+        vram_stats = summary.get("vram_bytes")
+        if not isinstance(vram_stats, dict):
+            vram_stats = {}
+        else:
+            vram_stats = dict(vram_stats)
+        vram_stats["observed_peak"] = vram_stats.get("peak")
+        vram_stats["peak"] = peak
+        vram_stats["source"] = "self_report"
+        summary["vram_bytes"] = vram_stats
+        summary["self_report"] = {
+            "peak_vram": peak,
+            "path": str(report_path),
+        }
+        summary_path = workdir / "resource_monitor" / "summary.json"
+        try:
+            ensure_dir(summary_path.parent)
+            atomic_write_json(summary_path, summary)
+        except OSError:
+            logger.warning("Could not write merged summary to %s", summary_path, exc_info=True)
         return summary
 
     def _result(

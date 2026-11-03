@@ -87,6 +87,36 @@ def test_runner_uses_cwd_separate_from_workdir(tmp_path: Path) -> None:
     assert recorded.resolve() == run_dir.resolve()
 
 
+def test_runner_prefers_task_self_reported_vram(tmp_path: Path) -> None:
+    workdir = tmp_path / "self-report"
+    workdir.mkdir()
+    code = (
+        "import json, os, pathlib;"
+        "report = pathlib.Path(os.environ['ORCH_SELF_REPORT_PATH']);"
+        "report.parent.mkdir(parents=True, exist_ok=True);"
+        "report.write_text(json.dumps({'peak_vram': 123456}), encoding='utf-8');"
+        "pathlib.Path(os.environ['ORCH_RESULT_PATH']).write_text("
+        "json.dumps({'status': 'ok', 'objectives': [1.0]}), encoding='utf-8')"
+    )
+    spec = TaskSpec(
+        task_id="self-report",
+        family="fake",
+        command=[sys.executable, "-c", code],
+        workdir=workdir,
+        config={},
+        result_path=workdir / "result.json",
+        timeout_s=10,
+    )
+    result = run_task(spec)
+    assert result.status == TaskStatus.SUCCEEDED, result.error_message
+    assert result.resource_summary is not None
+    vram = result.resource_summary["vram_bytes"]
+    assert vram["peak"] == 123456
+    assert vram["source"] == "self_report"
+    summary = json.loads((workdir / "resource_monitor" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["vram_bytes"]["peak"] == 123456
+
+
 def test_runner_timeout(tmp_path: Path) -> None:
     started = time.time()
     result = run_task(make_spec(tmp_path, sleep_s=5.0, timeout_s=0.4))
