@@ -52,10 +52,27 @@ class HostMemConfig:
 
 
 @dataclass
+class PidProbeConfig:
+    # Startup probe: launch a short CUDA process and check whether its PID is
+    # visible in NVML. If enough probes match, per-PID VRAM attribution is
+    # enabled for the run.
+    enabled: bool = True
+    attempts: int = 3
+    required_matches: int = 2
+    hold_s: float = 5.0
+    timeout_s: float = 20.0
+    memory_mib: int = 256
+    # Python executable that can import torch and initialize CUDA. None uses
+    # the orchestrator interpreter.
+    python: str | None = None
+
+
+@dataclass
 class MonitorConfig:
     interval_s: float = 1.0
     flush_every_samples: int = 5
     enable_gpu: bool = True
+    pid_probe: PidProbeConfig = field(default_factory=PidProbeConfig)
 
 
 @dataclass
@@ -195,6 +212,19 @@ class OrchestratorConfig:
             raise ValueError("monitor.interval_s must be > 0")
         if self.monitor.flush_every_samples < 1:
             raise ValueError("monitor.flush_every_samples must be >= 1")
+        probe = self.monitor.pid_probe
+        if probe.attempts < 1:
+            raise ValueError("monitor.pid_probe.attempts must be >= 1")
+        if not (1 <= probe.required_matches <= probe.attempts):
+            raise ValueError(
+                "monitor.pid_probe.required_matches must be between 1 and attempts"
+            )
+        if probe.hold_s <= 0:
+            raise ValueError("monitor.pid_probe.hold_s must be > 0")
+        if probe.timeout_s <= 0:
+            raise ValueError("monitor.pid_probe.timeout_s must be > 0")
+        if probe.memory_mib < 0:
+            raise ValueError("monitor.pid_probe.memory_mib must be >= 0")
 
         if not self.runner.result_filename:
             raise ValueError("runner.result_filename must not be empty")
@@ -370,10 +400,22 @@ def load_config(path: str | Path) -> OrchestratorConfig:
     )
 
     mon_data = data.get("monitor") or {}
+    probe_data = mon_data.get("pid_probe") or {}
+    probe_python = probe_data.get("python")
+    pid_probe = PidProbeConfig(
+        enabled=bool(probe_data.get("enabled", True)),
+        attempts=int(probe_data.get("attempts", 3)),
+        required_matches=int(probe_data.get("required_matches", 2)),
+        hold_s=float(probe_data.get("hold_s", 5.0)),
+        timeout_s=float(probe_data.get("timeout_s", 20.0)),
+        memory_mib=int(probe_data.get("memory_mib", 256)),
+        python=str(probe_python) if probe_python else None,
+    )
     monitor = MonitorConfig(
         interval_s=float(mon_data.get("interval_s", 1.0)),
         flush_every_samples=int(mon_data.get("flush_every_samples", 5)),
         enable_gpu=bool(mon_data.get("enable_gpu", True)),
+        pid_probe=pid_probe,
     )
 
     run_data = data.get("runner") or {}

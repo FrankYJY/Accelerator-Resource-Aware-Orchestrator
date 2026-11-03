@@ -11,6 +11,7 @@ from typing import Any
 from ..config import OrchestratorConfig, host_mem_reserve_bytes
 from ..monitor.files import JsonlWriter
 from ..monitor.gpu import GpuBackend
+from ..monitor.pid_probe import VramAttributionState
 from ..monitor.system_monitor import SystemMonitor
 from ..predictor.history import HistoryPredictor
 from ..runner.runner import Runner
@@ -58,10 +59,12 @@ class Dispatcher:
         predictor: HistoryPredictor,
         devices: list[DeviceInfo],
         gpu: GpuBackend | None = None,
+        vram_attribution: VramAttributionState | None = None,
     ) -> None:
         self.config = config
         self.source = source
         self.predictor = predictor
+        self.vram_attribution = vram_attribution or VramAttributionState()
         self.devices = list(devices)
         if not self.devices:
             self.devices = [DeviceInfo(device_id="cpu", index=0, name="cpu", kind="cpu", env_var="")]
@@ -472,6 +475,7 @@ class Dispatcher:
             gpu=self.gpu,
             config_hash=self.predictor.config_hash(spec.config),
             base_dir=self.config.base_dir or self.config.experiment_root,
+            vram_attribution=self.vram_attribution,
         )
         rt = RunningTask(
             spec=spec,
@@ -749,6 +753,7 @@ class Dispatcher:
                 "ramp_one_per_device": self.ramp_one_per_device,
                 "ramp_done": self._ramp_done,
                 "ramp_started": sorted(self._ramp_started),
+                "vram_attribution": self.vram_attribution.snapshot(),
             },
         }
         return state

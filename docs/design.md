@@ -104,9 +104,9 @@ Monitor
     logs/
     resource_monitor/
         meta.json    # task_id, trial_id, config hash, device uuid, start/end, status, error_type
-        samples.jsonl# 原始采样；vram_bytes 可为 null（unknown），不会写成 0
-        summary.json # 每资源 peak/mean/p95/p99；vram_bytes.source 标明来源
-        self_report.json # 可选：任务自报 {"peak_vram": bytes}，Runner 优先采信
+        samples.jsonl# 原始采样；vram_bytes 可为 null（unknown）；pid_vram_bytes 是候选
+        summary.json # 每资源 peak/mean/p95/p99；vram_bytes.source=pid/self_report/nvml_delta/unknown
+        self_report.json # 可选：任务自报 {"peak_vram": bytes}，PID 不可用时优先
 ```
 
 实验根目录：
@@ -127,7 +127,10 @@ Monitor
 - 原始数据用 JSONL，追加写、批量 flush；任务被 kill 时最多丢最后几秒。
 - 采样 1s 级；长任务事后可降采样。
 - 任务级显存：Runner 在 Popen 前取整卡 used 基线，TaskMonitor 采样 `max(0, now - baseline)`；只有当该卡 NVML GPU 进程数恰好为 1 时才采信，否则 `vram_bytes=null` / `source=unknown`。
-- 任务可以写 `<workdir>/resource_monitor/self_report.json`（`ORCH_SELF_REPORT_PATH`），提供 `{"peak_vram": bytes}`；Runner 在任务结束后优先用自报峰值覆盖 monitor 的近似值。
+- 启动前编排器运行 PID probe：短生命周期 CUDA 进程分配显存并持有；检查 probe PID 是否出现在 NVML process list。达到 `required_matches` 且成功 probe 全部匹配后，整个 run 进入 `pid` 归因模式。
+- PID 模式：TaskMonitor 每个采样点始终计算 `sum(NVML process used for task tree pids)`；本任务有匹配 PID 且值 > 0 时优先使用，否则回退 self-report / device-delta / unknown。
+- 任务可以写 `<workdir>/resource_monitor/self_report.json`（`ORCH_SELF_REPORT_PATH`），提供 `{"peak_vram": bytes}`；PID 不可用时 Runner 优先用自报峰值。
+- 不做 in-band 全任务 PID 集合发现；probe 未确认时直接走回退链，避免等待第一波任务。
 - 没有真实测量时，predictor 用准入估计而不是 0，并记录 `vram_known=false`；宁可保守，不把 unknown 当成低占用。
 - 监控数据不写入 Optuna SQLite。
 - 备注：RSS 求和会重复计算共享页，作为近似；后续 cgroup 更准。

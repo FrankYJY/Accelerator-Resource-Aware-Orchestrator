@@ -51,6 +51,14 @@ monitor:
   interval_s: 0.5
   flush_every_samples: 2
   enable_gpu: true
+  pid_probe:
+    enabled: true
+    attempts: 3
+    required_matches: 2
+    hold_s: 5.0
+    timeout_s: 20.0
+    memory_mib: 256
+    python: null
 
 runner:
   result_filename: result.json

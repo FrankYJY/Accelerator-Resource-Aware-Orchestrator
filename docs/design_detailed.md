@@ -228,11 +228,15 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - **TaskMonitor**（Runner 内）：采自己的进程树，写任务目录；任务结束写 summary。
 - **SystemMonitor**（Dispatcher 内）：采 host CPU/内存、每卡 total/used/util，写实验根目录；提供最新快照给调度器。
 - 同一个 Monitor 模块，两种用法；不另起第二套全局 per-task monitor。
-- 任务级 VRAM 归因（容器 PID namespace 兼容）：
-  - Runner 在 Popen 前读取目标卡整卡 used 作为 baseline；
-  - TaskMonitor 采 `delta = now_used - baseline`，仅当该卡 NVML GPU 进程数恰好为 1 时采信；
-  - 多 GPU 进程时 `vram_bytes=null`、`vram_source=unknown`，不写 0；
-  - 任务可选写 `<workdir>/resource_monitor/self_report.json` 的 `{"peak_vram": bytes}`，Runner 在 summary 中优先使用自报峰值。
+- 任务级 VRAM 归因顺序：
+  1. **启动前 PID probe**（`run.py`，在 source/Dispatcher 之前）：选择空闲 CUDA 卡，启动 2~3 个短生命周期 probe；probe 显式初始化 CUDA、分配显存、持有 `hold_s`，编排器轮询 NVML process list，检查 probe 进程树 PID 是否出现且 `used > 0`；
+  2. probe 成功次数达到 `required_matches` 且所有成功 probe 都匹配 → 全局 `vram_attribution.mode=pid`；
+  3. TaskMonitor 每个采样点始终计算 `pid_vram_bytes = sum(NVML used for task tree pids)`，即使模式未确认也保留候选；
+  4. PID 模式且本任务有匹配 PID、值 > 0 → `source=pid`；否则回退 self-report / device-delta / unknown；
+  5. 整卡 device-delta 仍保留：Runner 在 Popen 前读取目标卡 used 作为 baseline，仅当该卡 NVML GPU 进程数恰好为 1 时采信；
+  6. 任务可选写 `<workdir>/resource_monitor/self_report.json` 的 `{"peak_vram": bytes}`；PID 不可用时优先于 device-delta。
+- 不再做 in-band 全任务 PID/NVML PID 集合发现。probe 未确认时直接走回退链，避免等待第一波任务；任务运行期只做一次本地检查“本任务进程树是否有 PID 出现在 NVML”，防止 probe 成功后任务处于不同 namespace。
+- probe 依赖能 import torch 且初始化 CUDA 的 Python；通过 `monitor.pid_probe.python` 指定。probe 启动失败/环境不可用只记 inconclusive，不阻塞实验。
 - 没有测量值时，predictor 记录估计值并标 `vram_known=false`，后续估算不会把 unknown 当成 0。
 
 ### 6.2 数据布局
@@ -244,8 +248,8 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
     logs/
     resource_monitor/
         meta.json
-        samples.jsonl       # vram_bytes 可为 null
-        summary.json        # vram_bytes.peak 可为 null；source 标明来源
+        samples.jsonl       # vram_bytes 可为 null；pid_vram_bytes 是候选值
+        summary.json        # vram_bytes.peak 可为 null；source=pid/self_report/nvml_delta/unknown
         self_report.json    # 可选，任务自报峰值
 
 <experiment_root>/resource_monitor/
@@ -259,12 +263,12 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 ```
 
 - `meta.json`：task/trial id、family、config hash、device uuid、start/end、status、error_type。
-- `samples.jsonl`：1s 采样；进程树 RSS/CPU、本任务显存（`vram_bytes=null` 表示无法归因）。
-- `summary.json`：peak/mean/p95/p99、样本数、时长；`vram_bytes` 含 `source`、`known_samples`、`unknown_samples`，peak 可为 null。
-- `self_report.json`：可选任务契约；`peak_vram` 为字节数，有则优先于 NVML delta。
+- `samples.jsonl`：1s 采样；进程树 RSS/CPU、本任务显存（`vram_bytes=null` 表示无法归因）；`pid_vram_bytes` 始终记录 per-PID 候选。
+- `summary.json`：peak/mean/p95/p99、样本数、时长；`vram_bytes` 含 `source`、`known_samples`、`unknown_samples`，peak 可为 null；`pid_vram_bytes` 是候选统计。
+- `self_report.json`：可选任务契约；`peak_vram` 为字节数，PID 不可用时优先于 NVML delta。
 - `system.jsonl`：host、每卡 total/used/util；外部占用由调度器结合运行任务估算。
 - `index.jsonl`：一任务一行，dispatcher 单写者。
-- `state.json`：队列、运行中、计数、设备、host、看门狗、冷启动剩余；原子写（temp + replace）。
+- `state.json`：队列、运行中、计数、设备、host、看门狗、冷启动剩余、`scheduler.vram_attribution`（probe 模式/命中数）；原子写（temp + replace）。
 
 ### 6.3 开销与精度
 
@@ -392,7 +396,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、49 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、58 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

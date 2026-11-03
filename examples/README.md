@@ -183,7 +183,28 @@ python -m orchestrator.run --config my_grid.yaml
 {"peak_vram": 123456789}
 ```
 
-到 `ORCH_SELF_REPORT_PATH`（即 `<workdir>/resource_monitor/self_report.json`，单位字节）。Runner 优先采信；不写也能运行，无法归因时显存记为 unknown/null，不会写成 0。
+到 `ORCH_SELF_REPORT_PATH`（即 `<workdir>/resource_monitor/self_report.json`，单位字节）。PID 探针未确认或当前任务没有匹配 PID 时 Runner 优先采信；不写也能运行，无法归因时显存记为 unknown/null，不会写成 0。
+
+最简单的 PyTorch 写法：
+
+```python
+import json
+import os
+from pathlib import Path
+
+import torch
+
+if torch.cuda.is_available():
+    peak_vram = int(torch.cuda.max_memory_allocated())  # bytes
+    # 想更接近整卡占用可改用 torch.cuda.max_memory_reserved()
+    report = Path(os.environ["ORCH_SELF_REPORT_PATH"])
+    report.parent.mkdir(parents=True, exist_ok=True)
+    tmp = report.with_name(report.name + ".tmp")
+    tmp.write_text(json.dumps({"peak_vram": peak_vram}), encoding="utf-8")
+    os.replace(tmp, report)
+```
+
+编排器在任务启动前会运行 `monitor.pid_probe` 的短 CUDA 探针；探针 PID 与 NVML PID 匹配后，任务显存优先按进程树 PID 求和。探针不可用或本任务没有匹配 PID 时，依次回退 self-report、单 GPU 进程的整卡 delta、unknown。探针的 `python` 必须能 import torch；不可用不会阻塞实验。
 
 ## 目标与 active-run
 

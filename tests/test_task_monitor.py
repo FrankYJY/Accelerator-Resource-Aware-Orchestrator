@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from orchestrator.monitor.pid_probe import VramAttributionState
 from orchestrator.monitor.task_monitor import TaskMonitor
 from orchestrator.types import DeviceInfo
 
@@ -25,6 +26,7 @@ def _monitor(
     gpu: FakeGpu,
     *,
     baseline_vram_bytes: int = 100,
+    vram_attribution: VramAttributionState | None = None,
 ) -> TaskMonitor:
     return TaskMonitor(
         root_pid=os.getpid(),
@@ -40,6 +42,7 @@ def _monitor(
         gpu=gpu,  # type: ignore[arg-type]
         interval_s=0.1,
         baseline_vram_bytes=baseline_vram_bytes,
+        vram_attribution=vram_attribution,
     )
 
 
@@ -49,6 +52,29 @@ def test_task_monitor_uses_device_delta_with_single_gpu_process(tmp_path: Path) 
     assert sample["vram_bytes"] == 50
     assert sample["vram_source"] == "nvml_delta"
     assert sample["gpu_process_count"] == 1
+
+
+def test_task_monitor_prefers_verified_pid_vram(tmp_path: Path) -> None:
+    pid = os.getpid()
+    gpu = FakeGpu(current_used=150, process_memory={pid: 50})
+    state = VramAttributionState()
+    state.mark_pid(matched=2, attempts=3, mismatches=0, inconclusive=1, device_id="GPU-test")
+    sample = _monitor(tmp_path, gpu, vram_attribution=state).sample()
+    assert sample["vram_bytes"] == 50
+    assert sample["vram_source"] == "pid"
+    assert sample["pid_vram_bytes"] == 50
+    assert sample["pid_matched"] is True
+
+
+def test_task_monitor_falls_back_when_pid_not_matched(tmp_path: Path) -> None:
+    gpu = FakeGpu(current_used=150, process_memory={999999: 50})
+    state = VramAttributionState()
+    state.mark_pid(matched=2, attempts=3, mismatches=0, inconclusive=1, device_id="GPU-test")
+    sample = _monitor(tmp_path, gpu, vram_attribution=state).sample()
+    assert sample["vram_bytes"] == 50
+    assert sample["vram_source"] == "nvml_delta"
+    assert sample["pid_vram_bytes"] is None
+    assert sample["pid_matched"] is False
 
 
 def test_task_monitor_marks_multiple_gpu_processes_unknown(tmp_path: Path) -> None:

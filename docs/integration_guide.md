@@ -122,7 +122,7 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 4. 结束时写 `result.json` 到 `ORCH_RESULT_PATH`（或 `result_path`）；
 5. 正常成功退出码 0；失败非 0；
 6. 如果脚本必须先 cd 到某个目录：用 `TaskSpec.cwd`，不要在命令里硬拼 `cd`（旧写法保留作参考）；
-7. 可选：如果同卡多任务并行或 NVML 无法按进程归因，任务可写 `<workdir>/resource_monitor/self_report.json`，内容为 `{"peak_vram": <bytes>}`；不写也能运行，Runner 会使用整卡 delta 近似或标 unknown。
+7. 可选：如果同卡多任务并行或 NVML 无法按进程归因，任务可写 `<workdir>/resource_monitor/self_report.json`，内容为 `{"peak_vram": <bytes>}`；不写也能运行，Runner 会依次尝试 PID 归因、整卡 delta，最后标 unknown。
 
 ### 2.4 任务/实验目录布局
 
@@ -167,6 +167,70 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 - 不写：不报错，使用整卡 device-delta 近似；无法归因时 summary/index 的显存峰值是 `null`/unknown，不会写成 0；
 - 写但格式非法：Runner 记录 warning，忽略该文件，任务继续。
 
+#### 2.4.1 任务级 VRAM 归因与回退
+
+Runner 选择任务 `summary.json` 中 `vram_bytes` 的顺序：
+
+1. **已验证的 PID 归因**：启动前探针确认 NVML PID 与编排器 PID 可对齐，且本任务进程树有匹配 PID、per-PID 显存和 > 0 → `source=pid`；
+2. **有效的 `self_report.json`**：PID 不可用或当前任务没有匹配 PID 时优先采信，`source=self_report`；
+3. **整卡 device-delta**：Runner 在 `Popen` 前记录目标卡 `used`；TaskMonitor 采 `now - baseline`，仅当该卡 NVML GPU 进程数恰好为 1 时采信，`source=nvml_delta`；
+4. **unknown**：没有匹配 PID、没有 self-report、无法取得基线、NVML 不可用，或同卡存在多个 GPU 进程时，`vram_bytes=null`、`source=unknown`；predictor 使用准入估计并记录 `vram_known=false`，不会把 unknown 当成 0。
+
+启动前探针配置：
+
+```yaml
+monitor:
+  pid_probe:
+    enabled: true
+    attempts: 3
+    required_matches: 2
+    hold_s: 5.0
+    timeout_s: 20.0
+    memory_mib: 256
+    python: null   # null = 核心 Python；需要能 import torch 并初始化 CUDA
+```
+
+探针会启动短生命周期 CUDA 进程，分配显存并持有 `hold_s`，检查探针 PID 是否出现在 NVML process list。成功的探针必须全部匹配，且至少有 `required_matches` 个；否则保持 unknown 并走上面的回退。探针环境不可用、显存不足或 `python` 无法初始化 CUDA 只记为 inconclusive，不会阻塞实验。
+
+TaskMonitor 在每个采样点仍会计算并保存 `pid_vram_bytes` 候选；PID 模式未确认时只是不采用。不同场景：
+
+| 场景 | 当前结果 |
+|---|---|
+| 探针匹配，任务 PID 也在 NVML 中 | PID 模式，per-PID 求和 |
+| 探针匹配，但当前任务暂时没有匹配 PID | 回退 self-report / device-delta / unknown |
+| 探针 unknown / mismatch | 回退 self-report / device-delta / unknown |
+| 宿主或 `--pid=host` 且 PID 可见 | 通常探针可匹配，进入 PID 模式 |
+| 容器 PID namespace 隔离 | 探针 PID 不可见，回退 |
+| 同卡多任务并行 | PID 模式时每个任务独立；否则 self-report 是精确来源 |
+| 任务很短，未覆盖采样 | 可能 unknown 或采样峰值偏低；建议 self-report |
+
+最简单的 PyTorch 保存方式（在任务根进程退出前执行；字节）：
+
+```python
+import json
+import os
+from pathlib import Path
+
+import torch
+
+if torch.cuda.is_available():
+    # max_memory_allocated 是 tensor 分配峰值；若想更接近整卡占用，
+    # 可用 torch.cuda.max_memory_reserved()。
+    peak_vram = int(torch.cuda.max_memory_allocated())
+    report = Path(os.environ["ORCH_SELF_REPORT_PATH"])
+    report.parent.mkdir(parents=True, exist_ok=True)
+    tmp = report.with_name(report.name + ".tmp")
+    tmp.write_text(json.dumps({"peak_vram": peak_vram}), encoding="utf-8")
+    os.replace(tmp, report)
+```
+
+注意：
+
+- `max_memory_allocated()` 不包含 CUDA context 等整卡开销，可能低于 device-delta；`max_memory_reserved()` 通常更接近整卡占用；
+- 只有确认任务确实使用 GPU 时才写；不要在 CPU 任务里固定写 0；
+- 子进程写文件时，根进程要等待子进程结束，否则 Runner 可能在文件写完前读取；
+- 写临时文件再 `os.replace`，避免半截 JSON。
+
 ### 2.5 Runner 注入的环境变量
 
 | 变量 | 含义 |
@@ -190,6 +254,7 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 - `source.module` / `build_task` / `family` / `config_format`
 - `base_dir`（相对路径基准）
 - `scheduler.placement_policy`（见下）
+- `monitor.pid_probe`（PID 精确归因探针；见 §2.4.1）
 - `host_mem`（按机器校准）
 - `dashboard`（如需要）
 
@@ -354,7 +419,7 @@ increment_trials: null
 | Dashboard 基础 | 无任务详情交互/复杂图表 | 当前够看运行状态；后续增强 |
 | 短任务监控可能采不到峰值 | 极短任务资源估计偏低 | 任务有最短时长，或调小采样间隔 |
 | 进程 daemon 化会逃逸 | 监控/清理丢失 | 流水线根进程要 wait 所有子进程，不要 nohup/daemon |
-| 容器内进程 PID 与 NVML 不一致 | per-process 显存无法直接归因 | 默认用整卡 delta（仅单 GPU 进程）；同卡多任务写 `self_report.json` |
+| 容器内进程 PID 与 NVML 不一致 | per-process 显存无法直接归因 | 启动前 PID 探针不匹配时回退 device-delta/self-report；同卡多任务建议写 `self_report.json` |
 | 显存无法归因 | 记录 unknown，predictor 用估计值 | 不要假装是 0；必要时任务自报峰值 |
 
 ## 6. 最小接入 checklist
@@ -368,6 +433,7 @@ increment_trials: null
 - [ ] 同卡多任务或任务自身多 GPU 进程时，考虑写 `self_report.json`（可选）
 - [ ] 需要固定执行目录时设 `TaskSpec.cwd`（相对 `base_dir`）
 - [ ] 确认 `scheduler.placement_policy` 与负载匹配（默认 `least_loaded`）
+- [ ] 确认 `monitor.pid_probe.python` 能 import torch；不可用时知道会自动回退
 - [ ] Optuna：明确 `target_trials`（累计）或 `increment_trials`（增量），最多一个非 null
 - [ ] 网格：`target_trials`/`increment_trials` 都留 null，设置 `replicates`，确认 `grid()` 非空
 - [ ] 任务进程树在根进程退出前结束（不要 daemon）

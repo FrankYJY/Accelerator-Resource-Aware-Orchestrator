@@ -10,7 +10,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - FIFO + 队首预留不变量，大任务不会因小任务插队饿死。
 - 冷启动 K=3/卡，之后按历史分位数准入。
 - Runner 子进程 + 单次设备可见性 env + 进程树清理 + host 内存看门狗。
-- 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；容器内任务显存用整卡 delta，多 GPU 进程/无法归因时标 unknown，不写 0；任务可选自报 `self_report.json`。选卡策略可配置。
+- 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；启动前 GPU PID 探针匹配后优先按 PID 精确归因，否则用整卡 delta / 任务自报；无法归因时标 unknown，不写 0。选卡策略可配置。
 - SQLite（WAL）存 Optuna。
 - 目标支持 study 累计 `target_trials`、本次增量 `increment_trials`、或两者都 null 的无上限模式。
 - 支持 Optuna/TPE 与 `source.kind=grid` 的有限网格 n 遍模式（固定参数 trial、ramp/可选冷启动、续跑覆盖检测）。
@@ -55,7 +55,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 49 passed
+python -m pytest -q          # 期望 58 passed
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -72,7 +72,7 @@ python -m orchestrator.run --config examples/config.example.yaml
 | `round_robin` | 设备轮转 |
 | `by_utilization` | GPU 利用率最低；无数据时回退 `least_loaded` |
 
-容器内任务显存默认用整卡 used 增量；同卡多任务时任务可选写 `self_report.json`（`ORCH_SELF_REPORT_PATH`），无法归因时记 unknown，不写 0。
+启动前编排器会运行 2~3 个短生命周期 CUDA 探针，检查探针 PID 是否出现在 NVML process list。匹配后任务显存优先按进程树 PID 求和；否则回退到 self_report、整卡 used 增量和 unknown。探针配置在 `monitor.pid_probe`，探针环境不可用不会阻塞实验。
 
 升级旧配置时注意：默认选卡已从 `best_fit` 改为 `least_loaded`；需要旧行为时显式配置 `scheduler.placement_policy: best_fit`。
 

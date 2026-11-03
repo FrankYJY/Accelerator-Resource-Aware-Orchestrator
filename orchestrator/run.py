@@ -9,6 +9,7 @@ from pathlib import Path
 from .active_run import ActiveRunError, ActiveRunLease, HeartbeatThread
 from .config import load_config
 from .monitor.gpu import GpuBackend
+from .monitor.pid_probe import run_pid_probe
 from .predictor.history import HistoryPredictor
 from .scheduler.dispatcher import Dispatcher
 from .sources.grid_source import GridTaskSource
@@ -98,6 +99,15 @@ def main(argv: list[str] | None = None) -> int:
             "Devices: %s", [(d.device_id, d.kind, d.total_vram_bytes) for d in devices]
         )
 
+        vram_attribution = run_pid_probe(
+            gpu=gpu,
+            devices=devices,
+            config=config.monitor.pid_probe,
+        )
+        logging.getLogger(__name__).info(
+            "VRAM attribution: %s", vram_attribution.snapshot()
+        )
+
         predictor = HistoryPredictor(config.predictor, config.experiment_root)
 
         if config.source.kind == "optuna":
@@ -131,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             predictor=predictor,
             devices=devices,
             gpu=gpu,
+            vram_attribution=vram_attribution,
         )
 
         def _stop(signum, frame):  # noqa: ARG001

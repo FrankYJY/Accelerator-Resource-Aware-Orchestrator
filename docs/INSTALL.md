@@ -8,6 +8,7 @@
 - Python 3.10+
 - Windows：Git Bash + conda（推荐）；Linux：容器即可
 - 可选：NVIDIA 驱动 + `nvidia-ml-py`（GPU 监控）
+- 可选：能 import torch 并初始化 CUDA 的 Python（`monitor.pid_probe` 精确归因；没有则回退）
 - 可选：`optuna-dashboard`（HPO 面板）
 - 昇腾：当前只有 `ASCEND_RT_VISIBLE_DEVICES` 接口，未实现 DCMI/npu-smi 监控
 
@@ -65,6 +66,7 @@ Optuna/TPE 至少修改：
 - `base_dir`（相对路径基准；null = 配置文件目录）；
 - `source.module` / `suggest` / `build_task` / `family` / `config_format` / `sys_path`；
 - `scheduler.placement_policy`：`least_loaded`（默认）/ `best_fit` / `first_fit` / `round_robin` / `by_utilization`；
+- `monitor.pid_probe`：启动前 PID 精确归因探针；`python` 需能 import torch 并初始化 CUDA；不可用时自动回退；
 - `target_trials`（study 累计）/ `increment_trials`（本次增量），最多一个非 null；两个 null = 无上限；
 - `count_mode` / `max_asked`；
 - `min_start_interval_s`（两次任务启动的全局最小间隔；0=不限制）；
@@ -76,7 +78,7 @@ Optuna/TPE 至少修改：
 
 字段枚举/范围见两个配置文件的注释；`orchestrator.config.validate()` 会拒绝明显非法值。
 
-容器内任务显存默认用整卡 delta；同卡多任务或任务自身多 GPU 进程时，任务可在结束前写 `ORCH_SELF_REPORT_PATH` 指向的 `self_report.json`（`{"peak_vram": bytes}`）。这是可选项，不写也能运行；无法归因时记 unknown，不写 0。
+启动前会运行 `monitor.pid_probe`；探针匹配后任务显存优先按进程树 PID 求和。探针不可用或任务没有匹配 PID 时，回退到任务自报 / 整卡 delta；同卡多任务或任务自身多 GPU 进程时，任务可在结束前写 `ORCH_SELF_REPORT_PATH` 指向的 `self_report.json`（`{"peak_vram": bytes}`）。不写也能运行；无法归因时记 unknown，不写 0。
 
 同一 `experiment_root` 同时只能跑一个 core；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出。PID 活着但心跳过期时默认拒绝，确认后可加 `--force` 接管。
 
@@ -85,7 +87,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：49 passed（以当前代码为准）
+# 期望：58 passed（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples

@@ -28,7 +28,8 @@
 ## 资源与监控
 
 - 资源：host CPU、host 内存、每卡显存、GPU 利用率；带宽只观测，不做准入。
-- 任务级显存：整卡 used 增量（device-delta），只在每卡单 GPU 进程时采信；多进程/无法归因标 unknown，不写 0。任务可选写 `self_report.json` 提供峰值；Runner 优先采信。
+- 启动前用短 CUDA 进程做 PID 探针；探针 PID 与 NVML PID 匹配后，任务级显存优先按进程树 PID 求和。
+- 任务级显存回退：整卡 used 增量（device-delta）只在每卡单 GPU 进程时采信；任务可选写 `self_report.json`；无法归因标 unknown，不写 0。
 - 选卡策略可配置：`least_loaded`（默认）、`best_fit`、`first_fit`、`round_robin`、`by_utilization`；只影响放得下的卡之间的选择，不改变准入余量判断。
 - 监控分每任务（进程树）和整机（含外部占用），低开销。
 - 每任务数据写 `<task_output>/resource_monitor/`；整机数据写实验根目录；监控不写 Optuna 库。

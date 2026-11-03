@@ -12,6 +12,7 @@ from typing import Any
 
 from ..config import MonitorConfig, RunnerConfig
 from ..monitor.gpu import GpuBackend
+from ..monitor.pid_probe import VramAttributionState
 from ..monitor.task_monitor import TaskMonitor
 from ..types import DeviceInfo, TaskResult, TaskSpec, TaskStatus
 from ..utils import atomic_write_json, ensure_dir, kill_process_tree, read_json
@@ -47,6 +48,7 @@ class Runner:
         gpu: GpuBackend | None = None,
         config_hash: str = "",
         base_dir: Path | None = None,
+        vram_attribution: VramAttributionState | None = None,
     ) -> None:
         self.spec = spec
         self.device = device
@@ -56,6 +58,7 @@ class Runner:
         self.gpu = gpu
         self.config_hash = config_hash
         self.base_dir = base_dir
+        self.vram_attribution = vram_attribution
         self.thread: threading.Thread | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.monitor: TaskMonitor | None = None
@@ -201,6 +204,7 @@ class Runner:
                 interval_s=self.monitor_config.interval_s,
                 flush_every_samples=self.monitor_config.flush_every_samples,
                 baseline_vram_bytes=baseline_vram,
+                vram_attribution=self.vram_attribution,
             )
             self.monitor.start()
 
@@ -314,10 +318,11 @@ class Runner:
     def _merge_self_report(
         self, summary: dict[str, Any] | None
     ) -> dict[str, Any] | None:
-        """Prefer the task's optional self-reported VRAM peak over NVML delta.
+        """Merge the task's optional self-reported VRAM peak.
 
-        Contract: ``<workdir>/resource_monitor/self_report.json`` with
-        ``{"peak_vram": <bytes>}`` (``peak_vram_bytes`` is accepted as an
+        Priority is verified per-PID VRAM, then self-report, then device
+        delta/unknown. Contract: ``<workdir>/resource_monitor/self_report.json``
+        with ``{"peak_vram": <bytes>}`` (``peak_vram_bytes`` is accepted as an
         alias). Invalid or missing files leave the monitor summary unchanged.
         """
         workdir = Path(self.spec.workdir)
@@ -354,14 +359,25 @@ class Runner:
             vram_stats = {}
         else:
             vram_stats = dict(vram_stats)
-        vram_stats["observed_peak"] = vram_stats.get("peak")
-        vram_stats["peak"] = peak
-        vram_stats["source"] = "self_report"
-        summary["vram_bytes"] = vram_stats
+        # A verified per-PID measurement is the primary source. Keep it even
+        # when self-report exists; self-report becomes the fallback when PID
+        # attribution is unavailable or zero.
+        pid_selected = (
+            vram_stats.get("source") == "pid"
+            and isinstance(vram_stats.get("peak"), (int, float))
+            and int(vram_stats["peak"]) > 0
+        )
         summary["self_report"] = {
             "peak_vram": peak,
             "path": str(report_path),
         }
+        if pid_selected:
+            vram_stats["self_report_peak"] = peak
+        else:
+            vram_stats["observed_peak"] = vram_stats.get("peak")
+            vram_stats["peak"] = peak
+            vram_stats["source"] = "self_report"
+        summary["vram_bytes"] = vram_stats
         summary_path = workdir / "resource_monitor" / "summary.json"
         try:
             ensure_dir(summary_path.parent)

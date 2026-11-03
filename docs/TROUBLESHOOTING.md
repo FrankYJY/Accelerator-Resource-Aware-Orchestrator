@@ -21,6 +21,7 @@
 | 任务 `nonzero_exit` | 任务 stdout/stderr；退出码 | 任务自身失败；看日志 |
 | `vram_oom` | `index.jsonl` 的 `peaks.vram_bytes`；`nvidia-smi` | 预测偏低或同卡任务过多；见 §2.4 |
 | 任务显存峰值全 0 / unknown | `summary.json` 的 `vram_bytes.source` | 容器 PID 不匹配/同卡多进程；写 self-report 或看 §2.4 |
+| PID 探针没有进入 `pid` 模式 | `state.json` 的 `scheduler.vram_attribution`、`core.log` | 探针 Python 无 torch/无显存/PID 不可见；自动回退 |
 | 总是选第一张卡 / 多卡不均衡 | `state.json` 的 `scheduler.placement_policy` | 默认应为 `least_loaded`；见 §2.23 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
@@ -98,10 +99,11 @@ python -m pip install -e /path/to/your_project
 
 - 看 `index.jsonl` 的 `peaks.vram_bytes`、`vram_source` 和 `estimate`；
 - 看任务 `summary.json` 的 `vram_bytes.source`：
-  - `self_report`：任务自报峰值，优先采信；
+  - `pid`：启动前 probe 已确认 PID 可对齐，本任务使用进程树 per-PID 求和；
+  - `self_report`：任务自报峰值；
   - `nvml_delta`：整卡 used 增量，仅在该卡只有一个 GPU 进程时使用；
   - `unknown` / `peak: null`：无法归因，**不是 0**；predictor 会使用准入估计，不会把任务当成低占用。
-- 容器内 per-process NVML PID 与容器 PID namespace 不一致是已知限制；不要尝试用容器内 PID 匹配宿主进程。任务可在结束前写 `ORCH_SELF_REPORT_PATH`（`<workdir>/resource_monitor/self_report.json`）：
+- 启动前 PID probe 的状态在 `state.json` 的 `scheduler.vram_attribution`；探针需要能 import torch 的 `monitor.pid_probe.python`。容器 PID namespace 隔离时 probe PID 不会出现在 NVML，自动回退；不要用容器内 PID 硬匹配宿主进程。任务可在结束前写 `ORCH_SELF_REPORT_PATH`（`<workdir>/resource_monitor/self_report.json`）：
   ```json
   {"peak_vram": 123456789}
   ```
@@ -269,6 +271,18 @@ another dispatcher appears to be running on this study root ...
 - `by_utilization`：GPU 利用率最低；没有利用率数据时回退 `least_loaded`。
 
 看 `state.json` 的 `scheduler.placement_policy` 和 `decisions.jsonl` 的 `device_id` 确认实际选择。升级后默认从 `best_fit` 变为 `least_loaded`；需要旧行为时显式配置 `best_fit`。
+
+### 2.24 PID 探针未生效
+
+启动时探针会在 source/任务之前运行，结果写入 `state.json` 的 `scheduler.vram_attribution`。常见原因：
+
+- `monitor.pid_probe.enabled=false`：手动关闭；
+- `monitor.pid_probe.python` 或核心解释器没有 torch / CUDA：探针记 inconclusive，自动回退；
+- 没有空闲 CUDA 设备或探针分配显存失败：自动回退；
+- 容器 PID namespace 与宿主不一致：探针 PID 不出现在 NVML，属于预期回退；
+- 有 probe 成功分配但 PID 没匹配：按设计不进入 `pid` 模式。
+
+探针失败不会阻塞实验；需要 PID 精确归因时，先确认 `python -c "import torch; torch.cuda.is_available()"` 在探针解释器里可用，并检查 `core.log` 的 `PID probe` 日志。
 
 ## 3. 什么时候停下来升级问题
 

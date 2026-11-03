@@ -10,6 +10,7 @@ from ..types import DeviceInfo
 from ..utils import atomic_write_json, ensure_dir, percentile
 from .files import JsonlWriter
 from .gpu import GpuBackend
+from .pid_probe import VramAttributionState
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class TaskMonitor(threading.Thread):
         interval_s: float = 1.0,
         flush_every_samples: int = 5,
         baseline_vram_bytes: int | None = None,
+        vram_attribution: VramAttributionState | None = None,
     ) -> None:
         super().__init__(name=f"task-monitor-{task_id}", daemon=True)
         self.root_pid = int(root_pid)
@@ -42,6 +44,7 @@ class TaskMonitor(threading.Thread):
         self.device = device
         self.gpu = gpu
         self.baseline_vram_bytes = baseline_vram_bytes
+        self.vram_attribution = vram_attribution
         self.interval_s = max(0.1, float(interval_s))
         self.flush_every_samples = max(1, int(flush_every_samples))
 
@@ -160,21 +163,42 @@ class TaskMonitor(threading.Thread):
 
         vram: int | None = None
         vram_source = "unknown"
+        pid_vram: int | None = None
+        pid_matched = False
+        device_delta: int | None = None
         gpu_process_count: int | None = None
         if self.gpu is not None and self.device is not None and self.device.kind == "cuda":
             try:
-                # NVML's per-process API uses host PID namespace; inside a
-                # container those PIDs do not match psutil's. Use the
-                # whole-device delta only when this card has exactly one GPU
-                # process; otherwise attribution is ambiguous and we leave
-                # VRAM unknown (never 0).
+                # Keep the process-tree PID sum running at all times. It is
+                # only selected when the startup probe verified that NVML and
+                # our PID namespace agree.
                 proc_mem = self.gpu.process_memory(self.device.device_id)
                 gpu_process_count = len(proc_mem)
+                matched_pids = [pid for pid in pids if pid in proc_mem]
+                pid_matched = bool(matched_pids)
+                if pid_matched:
+                    pid_vram = sum(int(proc_mem[pid]) for pid in matched_pids)
+
+                # Device delta remains the fallback. It is only trusted when
+                # the card has exactly one GPU process.
                 if gpu_process_count == 1:
                     current = self.gpu.device_used_vram(self.device.device_id)
                     if current is not None and self.baseline_vram_bytes is not None:
-                        vram = max(0, int(current) - int(self.baseline_vram_bytes))
-                        vram_source = "nvml_delta"
+                        device_delta = max(
+                            0, int(current) - int(self.baseline_vram_bytes)
+                        )
+
+                if (
+                    self.vram_attribution is not None
+                    and self.vram_attribution.is_pid_mode()
+                    and pid_vram is not None
+                    and pid_vram > 0
+                ):
+                    vram = pid_vram
+                    vram_source = "pid"
+                elif device_delta is not None:
+                    vram = device_delta
+                    vram_source = "nvml_delta"
             except Exception:
                 logger.debug("GPU VRAM sample failed for %s", self.device.device_id, exc_info=True)
 
@@ -184,6 +208,11 @@ class TaskMonitor(threading.Thread):
             "host_cpu_percent": float(cpu_percent),
             "vram_bytes": int(vram) if vram is not None else None,
             "vram_source": vram_source,
+            "pid_vram_bytes": int(pid_vram) if pid_vram is not None else None,
+            "pid_matched": pid_matched,
+            "device_delta_vram_bytes": (
+                int(device_delta) if device_delta is not None else None
+            ),
             "vram_baseline_bytes": self.baseline_vram_bytes,
             "gpu_process_count": gpu_process_count,
             "num_processes": int(num_processes),
@@ -221,6 +250,7 @@ class TaskMonitor(threading.Thread):
             "host_rss_bytes": stats("host_rss_bytes"),
             "host_cpu_percent": stats("host_cpu_percent"),
             "vram_bytes": self._vram_stats(),
+            "pid_vram_bytes": self._pid_vram_stats(),
             "num_processes": stats("num_processes"),
         }
 
@@ -259,4 +289,29 @@ class TaskMonitor(threading.Thread):
             "known_samples": len(values),
             "unknown_samples": len(self._samples) - len(values),
             "source": source,
+        }
+
+    def _pid_vram_stats(self) -> dict[str, Any]:
+        values = [
+            int(sample["pid_vram_bytes"])
+            for sample in self._samples
+            if isinstance(sample.get("pid_vram_bytes"), (int, float))
+            and not isinstance(sample.get("pid_vram_bytes"), bool)
+        ]
+        if not values:
+            return {
+                "peak": None,
+                "mean": None,
+                "p95": None,
+                "p99": None,
+                "last": None,
+                "known_samples": 0,
+            }
+        return {
+            "peak": int(max(values)),
+            "mean": sum(values) / len(values),
+            "p95": float(percentile([float(v) for v in values], 0.95)),
+            "p99": float(percentile([float(v) for v in values], 0.99)),
+            "last": int(values[-1]),
+            "known_samples": len(values),
         }

@@ -93,6 +93,20 @@ monitor:
   flush_every_samples: 2
   # 是否启用 NVML；无 GPU 或未安装 pynvml 时可设 false。
   enable_gpu: true
+  # 启动前 PID 探针：启动短生命周期 CUDA 进程，检查其 PID 是否出现在
+  # NVML process list 中。命中后任务显存优先按 PID 求和。
+  pid_probe:
+    # 是否启用；无 GPU 或探针环境不可用时自动跳过/回退。
+    enabled: true
+    # 探针次数和至少命中次数；成功的探针必须全部匹配。
+    attempts: 3
+    required_matches: 2
+    # 每个探针分配显存后持有时间（秒）和单次超时（秒）。
+    hold_s: 5.0
+    timeout_s: 20.0
+    # 探针分配的显存（MiB）和可 import torch 的解释器；null = 核心解释器。
+    memory_mib: 256
+    python: null
 
 runner:
   # 任务结果文件名。实际路径 = TaskSpec.result_path，或 <workdir>/<result_filename>。

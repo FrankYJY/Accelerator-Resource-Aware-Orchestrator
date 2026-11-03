@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 49 passed |
+| `python -m pytest -q` | 58 passed |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -38,9 +38,16 @@
 | `test_least_loaded_accounts_for_running_allocations` | 通过；运行中任务预留后选择另一张更空的卡 |
 | `test_invalid_placement_policy` | 通过；非法策略校验失败 |
 | `test_unavailable_device_memory_is_unknown_not_zero` | 通过；NVML 不可用时 device_memory/device_used_vram 返回 None |
+| `test_matching_probe_bytes_requires_nonzero` | 通过；probe PID 命中且 used>0 才算匹配 |
+| `test_probe_requires_enough_matches` | 通过；2 次匹配 + 1 次 inconclusive 进入 pid 模式 |
+| `test_probe_mismatch_forces_fallback` / `test_probe_all_inconclusive_stays_unknown` | 通过；探针失败不进入 pid 模式 |
+| `test_probe_disabled_does_not_spawn` | 通过；显式关闭探针保持 unknown |
+| `test_task_monitor_prefers_verified_pid_vram` / `test_task_monitor_falls_back_when_pid_not_matched` | 通过；PID 模式选中 per-PID 值，无匹配时回退 delta |
+| `test_runner_keeps_verified_pid_over_self_report` | 通过；PID 已确认时 self_report 不覆盖 |
+| `test_invalid_pid_probe_config` | 通过；探针 required_matches 非法时报错 |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]`、`scheduler.placement_policy=least_loaded` |
-| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
+| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
 | `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；再次运行 0 新 trial |
 | 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
 | active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
@@ -60,7 +67,7 @@
 ### 未验证
 
 - NVIDIA 实卡 NVML 路径（本机无 GPU；代码按 NVML 接口实现）。
-- 容器内 Tesla V100 的 device-delta 实测值、同卡多任务 self-report 精度，以及 7 卡 `least_loaded` 的 14 任务分布验收（只用 fake/FakeGpu 单元测试覆盖逻辑）。
+- 容器内 Tesla V100 的启动 PID probe、device-delta 实测值、同卡多任务 self-report 精度，以及 7 卡 `least_loaded` 的 14 任务分布验收（只用 fake/FakeGpu 单元测试覆盖逻辑）。
 - 昇腾 DCMI/npu-smi 采样（目前只有 `ASCEND_RT_VISIBLE_DEVICES` 接口）。
 - Linux cgroup v2 / Windows Job Object 硬隔离。
 - 多机、多卡任务、环节级编排。

@@ -6,7 +6,9 @@ import pytest
 
 from orchestrator.config import (
     HostMemConfig,
+    MonitorConfig,
     OrchestratorConfig,
+    PidProbeConfig,
     SchedulerConfig,
     SourceConfig,
     StudyConfig,
@@ -21,6 +23,10 @@ def test_yaml_example_loads_and_validates() -> None:
     assert cfg.source.kind == "optuna"
     assert cfg.source.config_format == "json"
     assert cfg.scheduler.placement_policy == "least_loaded"
+    assert cfg.monitor.pid_probe.enabled is True
+    assert cfg.monitor.pid_probe.attempts == 3
+    assert cfg.monitor.pid_probe.required_matches == 2
+    assert cfg.monitor.pid_probe.hold_s == 5.0
     assert cfg.cold_start.per_device == 1
     assert cfg.dashboard.resource_port == 8010
     assert cfg.dashboard.hpo_port == 8011
@@ -35,6 +41,7 @@ def test_grid_yaml_example_loads_and_validates() -> None:
     assert cfg.source.grid == "grid"
     assert cfg.source.replicates == 2
     assert cfg.scheduler.placement_policy == "least_loaded"
+    assert cfg.monitor.pid_probe.enabled is True
     assert cfg.target_trials is None
     assert cfg.increment_trials is None
 
@@ -51,6 +58,17 @@ def test_invalid_placement_policy(tmp_path: Path) -> None:
         scheduler=SchedulerConfig(placement_policy="bad"),
     )
     with pytest.raises(ValueError, match="placement_policy"):
+        cfg.validate()
+
+
+def test_invalid_pid_probe_config(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        monitor=MonitorConfig(
+            pid_probe=PidProbeConfig(attempts=3, required_matches=4)
+        ),
+    )
+    with pytest.raises(ValueError, match="required_matches"):
         cfg.validate()
 
 

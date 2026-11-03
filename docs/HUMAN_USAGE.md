@@ -5,7 +5,7 @@
 ## 1. 一次实验的正常流程
 
 1. 准备配置：Optuna/TPE 复制 `examples/config.example.yaml`；网格复制 `examples/config.grid.example.yaml`。设置 `base_dir`、`experiment_root`、`source`、目标字段（网格留空）；Optuna 默认启用 `cold_start`，网格可选启用；两种模式都要看 `host_mem`。
-2. 启动前检查：磁盘空间、host 可用内存、`nvidia-smi`/设备可见性、端口占用。
+2. 启动前检查：磁盘空间、host 可用内存、`nvidia-smi`/设备可见性、端口占用。启用 `monitor.pid_probe` 时，核心会先运行 2~3 个短 CUDA probe，可能增加十几秒启动时间；probe 失败只回退，不阻塞实验。
 3. 启动核心：
    ```bash
    python -m orchestrator.run --config <CONFIG_PATH>
@@ -33,7 +33,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `queue` / `running`：任务、trial、设备、估计资源
 - `system`：host 总量/可用、每卡 used/total/external/free
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
-- `scheduler`：`placement_policy`、`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
+- `scheduler`：`placement_policy`、`vram_attribution`、`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
 - `cold_start`：是否阶段 A、剩余预算
 - `stop_asking`：是否已停止生成新 trial
 
@@ -96,7 +96,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `watchdog.below_hard` 是否持续大于 0；
 - `system.host_available_bytes` 是否低于 `watchdog.reserve_bytes`；
 - 每卡 `free_vram_bytes` 是否长期为 0；`scheduler.placement_policy` 是否符合预期，任务是否分布在多张卡；
-- 任务 `summary.json` 的 `vram_bytes.peak` 是否有值、`vram_bytes.source` 是 `nvml_delta` / `self_report` / `unknown`；unknown 不是 0；
+- 任务 `summary.json` 的 `vram_bytes.peak` 是否有值、`vram_bytes.source` 是 `pid` / `self_report` / `nvml_delta` / `unknown`；unknown 不是 0；`pid_vram_bytes` 是始终采集的候选；
 - `index.jsonl` 最近任务的 `status` 是否大量 `failed` / `vram_oom` / `host_oom_guard` / `timeout`；
 - 资源面板 `/api/overview` 是否 200（Windows 代理环境用 `curl --noproxy "*"`）。
 
