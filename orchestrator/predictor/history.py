@@ -29,8 +29,12 @@ class HistoryRecord:
     censored: bool
     # False means VRAM could not be attributed (e.g. container PID mismatch).
     # peak_vram then carries the admission estimate, not a measured zero.
-    vram_known: bool = True
+    vram_known: bool = False
     vram_source: str | None = None
+    # False means host memory was not measured (e.g. summary missing). Older
+    # records without this field are treated as unmeasured.
+    host_known: bool = False
+    host_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -94,9 +98,9 @@ class HistoryPredictor:
         exact = self.store.for_key(spec.family, key)
         family = self.store.for_family(spec.family)
 
-        if exact:
+        if exact and self._has_known(exact):
             vram, host, source, confidence = self._estimate_from(exact, "exact")
-        elif family:
+        elif family and self._has_known(family):
             vram, host, source, confidence = self._estimate_from(family, "family")
         else:
             vram = int(self.config.default_vram_mib * MIB)
@@ -112,6 +116,10 @@ class HistoryPredictor:
         )
         return ResourceEstimate(demand=demand, feasibility="unknown", reason=source)
 
+    @staticmethod
+    def _has_known(records: list[HistoryRecord]) -> bool:
+        return any(r.host_known or r.vram_known for r in records)
+
     def _estimate_from(
         self, records: list[HistoryRecord], kind: str
     ) -> tuple[int, int, str, float]:
@@ -119,53 +127,76 @@ class HistoryPredictor:
             return 0, 0, "default", 0.0
         successes = [r for r in records if r.status == TaskStatus.SUCCEEDED.value]
         censored = [r for r in records if r.censored]
-        if successes:
-            vram = int(percentile([r.peak_vram for r in successes], 0.95))
-            host = int(percentile([r.peak_host for r in successes], 0.95))
-            if censored:
-                vram = max(vram, max(r.demand_vram for r in censored))
-                host = max(host, max(r.demand_host for r in censored))
-            return vram, host, kind, 0.8
+
+        host_values = [r.peak_host for r in successes if r.host_known]
+        vram_values = [r.peak_vram for r in successes if r.vram_known]
+        host = (
+            int(percentile(host_values, 0.95))
+            if host_values
+            else int(self.config.default_host_mib * MIB * self.config.safety_factor)
+        )
+        vram = (
+            int(percentile(vram_values, 0.95))
+            if vram_values
+            else int(self.config.default_vram_mib * MIB * self.config.safety_factor)
+        )
         if censored:
-            vram = int(max(r.demand_vram for r in censored) * self.config.safety_factor)
-            host = int(max(r.demand_host for r in censored) * self.config.safety_factor)
-            return vram, host, kind, 0.35
-        # Only non-OOM failures: use their observed peaks, conservatively.
-        vram = int(max((r.peak_vram for r in records), default=0) * self.config.safety_factor)
-        host = int(max((r.peak_host for r in records), default=0) * self.config.safety_factor)
-        return vram, host, kind, 0.25
+            # Censored demand is a stable lower bound; do not feed the
+            # admission estimate back into it or apply safety repeatedly.
+            host = max(host, max(r.demand_host for r in censored))
+            vram = max(vram, max(r.demand_vram for r in censored))
+        confidence = 0.8 if (host_values or vram_values) else 0.25
+        return vram, host, kind, confidence
 
     # ------------------------------------------------------------------
     def record(self, result: TaskResult, spec: TaskSpec, estimate_used: ResourceEstimate) -> None:
         summary = result.resource_summary or self._read_summary(result)
         vram_source: str | None = None
+        host_source: str | None = None
         if summary is None:
-            # No monitor summary (very short task / monitor failure): fall
-            # back to the estimate instead of recording a misleading zero.
             peak_host = int(estimate_used.demand.host_mem_bytes)
             peak_vram = int(estimate_used.demand.vram_bytes)
+            host_known = False
             vram_known = False
         else:
-            peak_host = self._stat_peak(summary, "host_rss_bytes")
-            if peak_host is None:
-                peak_host = int(estimate_used.demand.host_mem_bytes)
+            host_stats = summary.get("host_mem_bytes")
+            if isinstance(host_stats, dict):
+                host_peak = self._stat_peak(summary, "host_mem_bytes")
+                host_source = (
+                    str(host_stats.get("source"))
+                    if host_stats.get("source")
+                    else None
+                )
+            else:
+                # Compatibility with the previous summary schema.
+                host_peak = self._stat_peak(summary, "host_rss_bytes")
+                host_source = "rss" if host_peak is not None else None
+            host_known = host_peak is not None
+            peak_host = host_peak if host_peak is not None else int(
+                estimate_used.demand.host_mem_bytes
+            )
+
             vram_peak = self._stat_peak(summary, "vram_bytes")
             vram_known = vram_peak is not None
-            if vram_peak is None:
-                # Unknown attribution must not become a measured 0. Keep the
-                # admission estimate and mark the record as unmeasured.
-                peak_vram = int(estimate_used.demand.vram_bytes)
-            else:
-                peak_vram = vram_peak
+            peak_vram = (
+                vram_peak
+                if vram_peak is not None
+                else int(estimate_used.demand.vram_bytes)
+            )
             vram_stats = summary.get("vram_bytes")
             if isinstance(vram_stats, dict) and vram_stats.get("source"):
                 vram_source = str(vram_stats["source"])
+
         censored = result.error_type in {"vram_oom", "host_oom_guard"}
-        demand_vram = peak_vram
-        demand_host = peak_host
-        if censored:
-            demand_vram = max(demand_vram, int(estimate_used.demand.vram_bytes))
-            demand_host = max(demand_host, int(estimate_used.demand.host_mem_bytes))
+        default_host = int(self.config.default_host_mib * MIB)
+        default_vram = int(self.config.default_vram_mib * MIB)
+        # Unknown measurements never become observed peaks. For censored
+        # tasks use a stable default lower bound, not the previous estimate.
+        demand_host = int(peak_host) if host_known else default_host
+        demand_vram = int(peak_vram) if vram_known else default_vram
+        if not censored:
+            demand_host = int(peak_host)
+            demand_vram = int(peak_vram)
         record = HistoryRecord(
             task_id=result.task_id,
             family=spec.family,
@@ -181,6 +212,8 @@ class HistoryPredictor:
             censored=bool(censored),
             vram_known=bool(vram_known),
             vram_source=vram_source,
+            host_known=bool(host_known),
+            host_source=host_source,
         )
         self.store.add(record)
 

@@ -23,6 +23,7 @@ def test_yaml_example_loads_and_validates() -> None:
     assert cfg.source.kind == "optuna"
     assert cfg.source.config_format == "json"
     assert cfg.scheduler.placement_policy == "least_loaded"
+    assert cfg.scheduler.vram_reserve_mib == 0
     assert cfg.monitor.pid_probe.enabled is True
     assert cfg.monitor.pid_probe.attempts == 3
     assert cfg.monitor.pid_probe.required_matches == 2
@@ -41,6 +42,7 @@ def test_grid_yaml_example_loads_and_validates() -> None:
     assert cfg.source.grid == "grid"
     assert cfg.source.replicates == 2
     assert cfg.scheduler.placement_policy == "least_loaded"
+    assert cfg.scheduler.vram_reserve_mib == 0
     assert cfg.monitor.pid_probe.enabled is True
     assert cfg.target_trials is None
     assert cfg.increment_trials is None
@@ -69,6 +71,15 @@ def test_invalid_pid_probe_config(tmp_path: Path) -> None:
         ),
     )
     with pytest.raises(ValueError, match="required_matches"):
+        cfg.validate()
+
+
+def test_invalid_vram_reserve(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        scheduler=SchedulerConfig(vram_reserve_mib=-1),
+    )
+    with pytest.raises(ValueError, match="vram_reserve"):
         cfg.validate()
 
 

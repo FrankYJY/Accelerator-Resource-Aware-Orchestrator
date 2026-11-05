@@ -63,6 +63,8 @@ scheduler:
   #   round_robin   - 设备轮转
   #   by_utilization- 选 GPU 利用率最低的卡；无利用率数据时回退 least_loaded
   placement_policy: least_loaded
+  # 每卡从 reservation 容量中扣除的固定显存余量（MiB），用于外部 GPU 占用。
+  vram_reserve_mib: 0
 
 cold_start:
   # 是否启用冷启动阶段 A。

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..scheduler.reservation import ResourceLedger
 from ..types import DeviceInfo
 from ..utils import atomic_write_json, ensure_dir, percentile
 from .files import JsonlWriter
@@ -33,6 +34,7 @@ class TaskMonitor(threading.Thread):
         flush_every_samples: int = 5,
         baseline_vram_bytes: int | None = None,
         vram_attribution: VramAttributionState | None = None,
+        reservation_ledger: ResourceLedger | None = None,
     ) -> None:
         super().__init__(name=f"task-monitor-{task_id}", daemon=True)
         self.root_pid = int(root_pid)
@@ -45,6 +47,7 @@ class TaskMonitor(threading.Thread):
         self.gpu = gpu
         self.baseline_vram_bytes = baseline_vram_bytes
         self.vram_attribution = vram_attribution
+        self.reservation_ledger = reservation_ledger
         self.interval_s = max(0.1, float(interval_s))
         self.flush_every_samples = max(1, int(flush_every_samples))
 
@@ -140,6 +143,8 @@ class TaskMonitor(threading.Thread):
         ts = time.time()
         pids = self._tree_pids()
         rss = 0
+        pss = 0
+        pss_available = True
         cpu_seconds = 0.0
         num_processes = 0
         for pid in pids:
@@ -147,11 +152,35 @@ class TaskMonitor(threading.Thread):
                 proc = psutil.Process(pid)
                 info = proc.memory_info()
                 rss += int(info.rss)
+                try:
+                    full = proc.memory_full_info()
+                    pss_value = getattr(full, "pss", None)
+                    if pss_value is None:
+                        pss_available = False
+                    else:
+                        pss += int(pss_value)
+                except (psutil.AccessDenied, AttributeError, NotImplementedError, OSError):
+                    pss_available = False
                 times = proc.cpu_times()
                 cpu_seconds += float(times.user) + float(times.system)
                 num_processes += 1
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
+        if num_processes == 0:
+            host_mem: int | None = None
+            host_mem_source = "unknown"
+            host_known = False
+            pss_value_out: int | None = None
+        elif pss_available:
+            host_mem = pss
+            host_mem_source = "pss"
+            host_known = True
+            pss_value_out = pss
+        else:
+            host_mem = rss
+            host_mem_source = "rss"
+            host_known = True
+            pss_value_out = None
 
         cpu_percent = 0.0
         if self._last_cpu_ts is not None and self._last_cpu_seconds is not None:
@@ -202,9 +231,20 @@ class TaskMonitor(threading.Thread):
             except Exception:
                 logger.debug("GPU VRAM sample failed for %s", self.device.device_id, exc_info=True)
 
+        if self.reservation_ledger is not None:
+            self.reservation_ledger.raise_observed(
+                self.task_id,
+                host_bytes=host_mem if host_known else None,
+                vram_bytes=vram,
+            )
+
         return {
             "ts": ts,
             "host_rss_bytes": int(rss),
+            "host_pss_bytes": pss_value_out,
+            "host_mem_bytes": int(host_mem) if host_mem is not None else None,
+            "host_mem_source": host_mem_source,
+            "host_known": host_known,
             "host_cpu_percent": float(cpu_percent),
             "vram_bytes": int(vram) if vram is not None else None,
             "vram_source": vram_source,
@@ -248,10 +288,52 @@ class TaskMonitor(threading.Thread):
             "sample_count": len(self._samples),
             "vram_baseline_bytes": self.baseline_vram_bytes,
             "host_rss_bytes": stats("host_rss_bytes"),
+            "host_mem_bytes": self._host_mem_stats(),
             "host_cpu_percent": stats("host_cpu_percent"),
             "vram_bytes": self._vram_stats(),
             "pid_vram_bytes": self._pid_vram_stats(),
             "num_processes": stats("num_processes"),
+        }
+
+    def _host_mem_stats(self) -> dict[str, Any]:
+        values: list[int] = []
+        sources: set[str] = set()
+        for sample in self._samples:
+            value = sample.get("host_mem_bytes")
+            if value is None:
+                value = sample.get("host_rss_bytes")
+                source = "rss"
+            else:
+                source = str(sample.get("host_mem_source") or "unknown")
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                continue
+            if not sample.get("host_known", True):
+                continue
+            values.append(int(value))
+            sources.add(source)
+        source = next(iter(sources)) if len(sources) == 1 else (
+            "mixed" if sources else "unknown"
+        )
+        if not values:
+            return {
+                "peak": None,
+                "mean": None,
+                "p95": None,
+                "p99": None,
+                "last": None,
+                "known_samples": 0,
+                "unknown_samples": len(self._samples),
+                "source": source,
+            }
+        return {
+            "peak": int(max(values)),
+            "mean": sum(values) / len(values),
+            "p95": float(percentile([float(v) for v in values], 0.95)),
+            "p99": float(percentile([float(v) for v in values], 0.99)),
+            "last": int(values[-1]),
+            "known_samples": len(values),
+            "unknown_samples": len(self._samples) - len(values),
+            "source": source,
         }
 
     def _vram_stats(self) -> dict[str, Any]:

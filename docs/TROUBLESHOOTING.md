@@ -23,6 +23,8 @@
 | 任务显存峰值全 0 / unknown | `summary.json` 的 `vram_bytes.source` | 容器 PID 不匹配/同卡多进程；写 self-report 或看 §2.4 |
 | PID 探针没有进入 `pid` 模式 | `state.json` 的 `scheduler.vram_attribution`、`core.log` | 探针 Python 无 torch/无显存/PID 不可见；自动回退 |
 | 总是选第一张卡 / 多卡不均衡 | `state.json` 的 `scheduler.placement_policy` | 默认应为 `least_loaded`；见 §2.23 |
+| host 峰值远高于物理占用 | `summary.json` 的 `host_mem_bytes.source` | PSS 不可用回退 RSS；COW 共享页会重复计数；见 §2.4 |
+| 任务一直等到结束才启动 / 资源被永久占用 | `scheduler.reservations` | 检查预约是否在 finalize 释放、是否 overcommitted；见 §2.25 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -98,6 +100,10 @@ python -m pip install -e /path/to/your_project
 ### 2.4 `vram_oom` / 任务显存为 0 或 unknown
 
 - 看 `index.jsonl` 的 `peaks.vram_bytes`、`vram_source` 和 `estimate`；
+- 看任务 `summary.json` 的 `host_mem_bytes.source`：
+  - `pss`：首选，按共享页比例计入；
+  - `rss`：PSS 不可用时的回退，可能把 COW 共享页重复计 4–5 倍；
+  - `unknown` / `peak: null`：没有有效 host 样本，predictor 只做默认/family 回退，不能写成实测。
 - 看任务 `summary.json` 的 `vram_bytes.source`：
   - `pid`：启动前 probe 已确认 PID 可对齐，本任务使用进程树 per-PID 求和；
   - `self_report`：任务自报峰值；
@@ -107,7 +113,8 @@ python -m pip install -e /path/to/your_project
   ```json
   {"peak_vram": 123456789}
   ```
-- 预测偏低时，提高 `predictor.safety_factor`，或积累更多冷启动样本；
+- 预测偏低时，先确认 `host_known`/`vram_known` 为 true；没有实测时提高 `safety_factor` 只能影响最终估计，不能修复历史。默认值保持原配置，部署方需按任务校准 `predictor.default_host_mib` / `default_vram_mib`。
+- OOM 记录只保留观测下界；如果看到 estimate 自己逐次增长，检查旧 schema/旧 records，不能把 estimate 回填成实测。
 - 多卡不均衡时先确认 `scheduler.placement_policy`；默认 `least_loaded`。当前没有 `max_tasks_per_gpu` 参数；临时可把配置 `devices[].total_vram_bytes` 调小来减少同卡装箱（谨慎，会降低吞吐）；
 - 显存 OOM 只影响单个任务；失败会作为删失样本回灌预测器；
 - 昇腾/实卡 NVML 未验证，先在目标机器小规模测试。
@@ -283,6 +290,14 @@ another dispatcher appears to be running on this study root ...
 - 有 probe 成功分配但 PID 没匹配：按设计不进入 `pid` 模式。
 
 探针失败不会阻塞实验；需要 PID 精确归因时，先确认 `python -c "import torch; torch.cuda.is_available()"` 在探针解释器里可用，并检查 `core.log` 的 `PID probe` 日志。
+
+### 2.25 Reservation 不释放 / 任务一直等到内存空出来
+
+- 看 `state.json` 的 `scheduler.reservations`：`host_reserved_bytes`、`vram_reserved_bytes`、`overcommitted`、每任务明细。
+- reservation 在任务成功/失败/超时/OOM/取消/启动失败后释放；如果任务已结束仍占账，查 `core.log` 和 `_finalize_result` 路径。
+- 冷启动任务可以 `forced=true`、`overcommitted=true`；这是测量阶段的预期行为，任务结束后应释放。普通任务不应强制 overcommit。
+- 如果实际峰值超过预约，ledger 会上调预约；除非已有任务结束释放，否则新任务会等待，这是设计行为。
+- `scheduler.vram_reserve_mib` 和 `host_mem.reserve` 是固定外部 headroom；如果外部任务持续增长，静态余量可能不够，只能停止新启动，不驱逐已启动任务。
 
 ## 3. 什么时候停下来升级问题
 

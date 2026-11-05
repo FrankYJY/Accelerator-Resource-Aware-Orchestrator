@@ -54,6 +54,15 @@ def test_task_monitor_uses_device_delta_with_single_gpu_process(tmp_path: Path) 
     assert sample["gpu_process_count"] == 1
 
 
+def test_task_monitor_reports_host_memory_source(tmp_path: Path) -> None:
+    gpu = FakeGpu(current_used=150, process_memory={})
+    sample = _monitor(tmp_path, gpu).sample()
+    assert sample["host_known"] is True
+    assert sample["host_mem_bytes"] is not None
+    assert sample["host_mem_bytes"] > 0
+    assert sample["host_mem_source"] in {"pss", "rss"}
+
+
 def test_task_monitor_prefers_verified_pid_vram(tmp_path: Path) -> None:
     pid = os.getpid()
     gpu = FakeGpu(current_used=150, process_memory={pid: 50})

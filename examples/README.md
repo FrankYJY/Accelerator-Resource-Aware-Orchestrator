@@ -206,6 +206,8 @@ if torch.cuda.is_available():
 
 编排器在任务启动前会运行 `monitor.pid_probe` 的短 CUDA 探针；探针 PID 与 NVML PID 匹配后，任务显存优先按进程树 PID 求和。探针不可用或本任务没有匹配 PID 时，依次回退 self-report、单 GPU 进程的整卡 delta、unknown。探针的 `python` 必须能 import torch；不可用不会阻塞实验。
 
+host 内存优先 PSS，PSS 不可用时回退 RSS；`summary.json` 的 `host_mem_bytes.source` / `host_known` 标明来源和是否真实测量。任务启动时按预测峰值加入 reservation，结束/失败/取消后释放；`host_mem.reserve` 与 `scheduler.vram_reserve_mib` 是固定外部 headroom，已启动任务不驱逐。
+
 ## 目标与 active-run
 
 - `target_trials`：study 累计目标；`increment_trials`：本次增量；**最多一个非 null**；
@@ -222,6 +224,8 @@ if torch.cuda.is_available():
 - `first_fit`：device index 最小的可放卡；
 - `round_robin`：轮转；
 - `by_utilization`：GPU 利用率最低，无数据时回退 `least_loaded`。
+
+`scheduler.vram_reserve_mib` 是每卡固定外部显存余量；host 外部余量用 `host_mem.reserve`。
 
 ## 流水线设计约束
 

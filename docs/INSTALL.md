@@ -66,6 +66,7 @@ Optuna/TPE 至少修改：
 - `base_dir`（相对路径基准；null = 配置文件目录）；
 - `source.module` / `suggest` / `build_task` / `family` / `config_format` / `sys_path`；
 - `scheduler.placement_policy`：`least_loaded`（默认）/ `best_fit` / `first_fit` / `round_robin` / `by_utilization`；
+- `scheduler.vram_reserve_mib`：每卡固定外部显存余量；`host_mem.reserve` 是 host 外部/保留余量；
 - `monitor.pid_probe`：启动前 PID 精确归因探针；`python` 需能 import torch 并初始化 CUDA；不可用时自动回退；
 - `target_trials`（study 累计）/ `increment_trials`（本次增量），最多一个非 null；两个 null = 无上限；
 - `count_mode` / `max_asked`；
@@ -80,6 +81,8 @@ Optuna/TPE 至少修改：
 
 启动前会运行 `monitor.pid_probe`；探针匹配后任务显存优先按进程树 PID 求和。探针不可用或任务没有匹配 PID 时，回退到任务自报 / 整卡 delta；同卡多任务或任务自身多 GPU 进程时，任务可在结束前写 `ORCH_SELF_REPORT_PATH` 指向的 `self_report.json`（`{"peak_vram": bytes}`）。不写也能运行；无法归因时记 unknown，不写 0。
 
+任务启动时按预测峰值加入 reservation，任务结束/失败/取消后释放；调度同时检查 reservation 计划和当前实际资源安全线。host 内存优先 PSS，PSS 不可用回退 RSS；预测器默认值保持不变，部署方应按自己的任务校准 `predictor.default_host_mib`。
+
 同一 `experiment_root` 同时只能跑一个 core；启动会检查 `orchestrator/active_run.json`，发现活跃进程会报错退出。PID 活着但心跳过期时默认拒绝，确认后可加 `--force` 接管。
 
 ## 4. 验证
@@ -87,7 +90,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：58 passed（以当前代码为准）
+# 期望：68 passed（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples

@@ -19,14 +19,16 @@ from ..sources.base import TaskSource
 from ..types import (
     AdmissionDecision,
     DeviceInfo,
+    ResourceDemand,
     ResourceEstimate,
     RunCounts,
     TaskResult,
     TaskSpec,
     TaskStatus,
 )
-from ..utils import atomic_write_json, now
+from ..utils import MIB, atomic_write_json, now
 from .admission import AdmissionController, RunningAllocation
+from .reservation import ResourceLedger
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +86,9 @@ class Dispatcher:
             host_reserve_bytes=self.host_reserve_bytes,
             placement_policy=config.scheduler.placement_policy,
         )
+        self.ledger = ResourceLedger()
+        self.host_capacity_bytes = max(0, self.host_total_bytes - self.host_reserve_bytes)
+        self.vram_reserve_bytes = max(0, int(config.scheduler.vram_reserve_mib) * MIB)
 
         self.queue: list[PendingTask] = []
         self.running: dict[str, RunningTask] = {}
@@ -313,6 +318,28 @@ class Dispatcher:
             for rt in self.running.values()
         ]
 
+    def _vram_capacity(self, device: DeviceInfo) -> int:
+        return max(0, int(device.total_vram_bytes) - self.vram_reserve_bytes)
+
+    def _ledger_can_acquire(self, device: DeviceInfo, demand: ResourceDemand) -> bool:
+        return self.ledger.can_acquire(
+            task_id="__probe__",
+            device_id=device.device_id,
+            demand=demand,
+            host_capacity=self.host_capacity_bytes,
+            vram_capacity=self._vram_capacity(device),
+        )
+
+    def _reserved_free_vram(self) -> dict[str, int]:
+        return {
+            device.device_id: max(
+                0,
+                self._vram_capacity(device)
+                - self.ledger.vram_reserved(device.device_id),
+            )
+            for device in self.devices
+        }
+
     def _can_start_now(self) -> bool:
         """Global start gate: at least min_start_interval_s between starts."""
         interval = float(self.config.min_start_interval_s)
@@ -330,7 +357,7 @@ class Dispatcher:
 
     def _schedule_ramp(self) -> None:
         """Start at most one task per device, then hand over to normal packing."""
-        if not self.queue:
+        if not self.queue or self.ledger.is_overcommitted():
             return
         allocations = self._allocations()
         for device in self.devices:
@@ -346,6 +373,8 @@ class Dispatcher:
             for idx, pending in enumerate(self.queue):
                 if self.admission.never_fits(pending.estimate.demand):
                     continue
+                if not self._ledger_can_acquire(device, pending.estimate.demand):
+                    continue
                 if self.admission.can_place_now(
                     pending.estimate.demand, device.device_id, allocations
                 ):
@@ -356,7 +385,10 @@ class Dispatcher:
                 continue
             pending = self.queue.pop(chosen)
             self.counts.queued = len(self.queue)
-            self._start_task(pending, device, is_post_head=False)
+            if not self._start_task(pending, device, is_post_head=False):
+                self.queue.insert(chosen, pending)
+                self.counts.queued = len(self.queue)
+                continue
             allocations = self._allocations()
         if len(self._ramp_started) >= len(self.devices):
             self._ramp_done = True
@@ -385,12 +417,20 @@ class Dispatcher:
                 break
             pending = self.queue.pop(0)
             self.counts.queued = len(self.queue)
-            self._start_task(pending, device, is_post_head=False)
+            if not self._start_task(
+                pending,
+                device,
+                is_post_head=False,
+                force_reservation=True,
+            ):
+                self.queue.insert(0, pending)
+                self.counts.queued = len(self.queue)
+                break
             self.cold_start_remaining -= 1
             busy.add(device.device_id)
 
     def _schedule_normal(self) -> None:
-        if not self.queue:
+        if not self.queue or self.ledger.is_overcommitted():
             return
 
         # 1) Admit the FIFO head as long as it fits now.
@@ -404,12 +444,24 @@ class Dispatcher:
                 self._skip_pending(head, "never_fits")
                 self._reset_post_head()
                 continue
-            device_id = self.admission.choose_device(head.estimate.demand, self._allocations())
+            device_id = self.admission.choose_device(
+                head.estimate.demand,
+                self._allocations(),
+                eligible=lambda device: self._ledger_can_acquire(
+                    device, head.estimate.demand
+                ),
+                reserved_free=self._reserved_free_vram(),
+            )
             if device_id is None:
                 break
             self.queue.pop(0)
             self.counts.queued = len(self.queue)
-            self._start_task(head, self.device_by_id[device_id], is_post_head=False)
+            if not self._start_task(
+                head, self.device_by_id[device_id], is_post_head=False
+            ):
+                self.queue.insert(0, head)
+                self.counts.queued = len(self.queue)
+                break
             self._reset_post_head()
 
         if not self.queue:
@@ -435,6 +487,10 @@ class Dispatcher:
                 pending.estimate.demand,
                 allocations,
                 host_extra=self.post_head_host,
+                eligible=lambda device: self._ledger_can_acquire(
+                    device, pending.estimate.demand
+                ),
+                reserved_free=self._reserved_free_vram(),
             )
             if device_id is None:
                 i += 1
@@ -449,7 +505,12 @@ class Dispatcher:
                 continue
             self.queue.pop(i)
             self.counts.queued = len(self.queue)
-            self._start_task(pending, self.device_by_id[device_id], is_post_head=True)
+            if not self._start_task(
+                pending, self.device_by_id[device_id], is_post_head=True
+            ):
+                self.queue.insert(i, pending)
+                self.counts.queued = len(self.queue)
+                break
             self.post_head_vram = new_vram
             self.post_head_host = new_host
             allocations = self._allocations()
@@ -462,42 +523,71 @@ class Dispatcher:
             rt.is_post_head = False
 
     # ------------------------------------------------------------------
-    def _start_task(self, pending: PendingTask, device: DeviceInfo, *, is_post_head: bool) -> None:
-        self._last_start_ts = time.time()
+    def _start_task(
+        self,
+        pending: PendingTask,
+        device: DeviceInfo,
+        *,
+        is_post_head: bool,
+        force_reservation: bool = False,
+    ) -> bool:
         spec = pending.spec
-        spec.device_id = device.device_id
-        runner = Runner(
-            spec=spec,
-            device=device,
-            runner_config=self.config.runner,
-            monitor_config=self.config.monitor,
-            result_queue=self.result_queue,
-            gpu=self.gpu,
-            config_hash=self.predictor.config_hash(spec.config),
-            base_dir=self.config.base_dir or self.config.experiment_root,
-            vram_attribution=self.vram_attribution,
-        )
-        rt = RunningTask(
-            spec=spec,
-            estimate=pending.estimate,
-            runner=runner,
+        acquired, overcommitted = self.ledger.try_acquire(
+            task_id=spec.task_id,
             device_id=device.device_id,
-            started_at=now(),
-            is_post_head=is_post_head,
+            demand=pending.estimate.demand,
+            host_capacity=self.host_capacity_bytes,
+            vram_capacity=self._vram_capacity(device),
+            force=force_reservation,
         )
-        self.running[spec.task_id] = rt
-        self.counts.running = len(self.running)
-        self._set_source_state(spec.task_id, "running")
-        self._decision(
-            AdmissionDecision(
-                task_id=spec.task_id,
-                state="admit_now",
-                reason=f"placed on {device.device_id}",
-                device_id=device.device_id,
-                estimate=pending.estimate,
+        if not acquired:
+            return False
+        if overcommitted:
+            logger.warning(
+                "Forced reservation overcommits %s for task %s",
+                device.device_id,
+                spec.task_id,
             )
-        )
-        runner.start()
+        self._last_start_ts = time.time()
+        spec.device_id = device.device_id
+        try:
+            runner = Runner(
+                spec=spec,
+                device=device,
+                runner_config=self.config.runner,
+                monitor_config=self.config.monitor,
+                result_queue=self.result_queue,
+                gpu=self.gpu,
+                config_hash=self.predictor.config_hash(spec.config),
+                base_dir=self.config.base_dir or self.config.experiment_root,
+                vram_attribution=self.vram_attribution,
+                reservation_ledger=self.ledger,
+            )
+            rt = RunningTask(
+                spec=spec,
+                estimate=pending.estimate,
+                runner=runner,
+                device_id=device.device_id,
+                started_at=now(),
+                is_post_head=is_post_head,
+            )
+            self.running[spec.task_id] = rt
+            self.counts.running = len(self.running)
+            self._set_source_state(spec.task_id, "running")
+            self._decision(
+                AdmissionDecision(
+                    task_id=spec.task_id,
+                    state="admit_now",
+                    reason=f"placed on {device.device_id}",
+                    device_id=device.device_id,
+                    estimate=pending.estimate,
+                )
+            )
+            runner.start()
+        except Exception:
+            self.ledger.release(spec.task_id)
+            raise
+        return True
 
     def _skip_pending(self, pending: PendingTask, reason: str) -> None:
         result = self._make_result(
@@ -529,6 +619,7 @@ class Dispatcher:
             self._finalize_result(result)
 
     def _finalize_result(self, result: TaskResult) -> None:
+        self.ledger.release(result.task_id)
         rt = self.running.pop(result.task_id, None)
         self.counts.running = len(self.running)
         if result.status == TaskStatus.SUCCEEDED:
@@ -649,11 +740,15 @@ class Dispatcher:
         summary = result.resource_summary or {}
         peaks = {
             key: (summary.get(key) or {}).get("peak") if isinstance(summary.get(key), dict) else None
-            for key in ("host_rss_bytes", "vram_bytes", "host_cpu_percent")
+            for key in ("host_mem_bytes", "host_rss_bytes", "vram_bytes", "host_cpu_percent")
         }
         vram_summary = summary.get("vram_bytes")
         vram_source = (
             vram_summary.get("source") if isinstance(vram_summary, dict) else None
+        )
+        host_summary = summary.get("host_mem_bytes")
+        host_source = (
+            host_summary.get("source") if isinstance(host_summary, dict) else None
         )
         row = {
             "ts": now(),
@@ -675,6 +770,7 @@ class Dispatcher:
                 else None
             ),
             "peaks": peaks,
+            "host_source": host_source,
             "vram_source": vram_source,
             "estimate": estimate.to_dict() if estimate else None,
         }
@@ -754,6 +850,7 @@ class Dispatcher:
                 "ramp_done": self._ramp_done,
                 "ramp_started": sorted(self._ramp_started),
                 "vram_attribution": self.vram_attribution.snapshot(),
+                "reservations": self.ledger.snapshot(),
             },
         }
         return state
@@ -801,6 +898,9 @@ class Dispatcher:
                 device_id=rt.device_id,
             )
             self._finalize_result(result)
+        # Defensive cleanup: any reservation whose result path was missed.
+        for item in self.ledger.snapshot().get("reservations", []):
+            self.ledger.release(str(item["task_id"]))
         if self._system_monitor is not None:
             self._system_monitor.stop()
             self._system_monitor.join(timeout=max(5.0, self.config.monitor.interval_s * 3))

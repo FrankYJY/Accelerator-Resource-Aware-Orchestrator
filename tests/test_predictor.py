@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from orchestrator.config import PredictorConfig
@@ -87,6 +88,81 @@ def test_unknown_vram_uses_estimate_not_zero(tmp_path: Path) -> None:
     assert record.vram_source == "unknown"
     est = predictor.estimate(spec)
     assert est.demand.vram_bytes >= 500 * MIB
+
+
+def test_unmeasured_host_is_not_used_as_measured(tmp_path: Path) -> None:
+    predictor = HistoryPredictor(
+        PredictorConfig(default_host_mib=100, default_vram_mib=50), tmp_path
+    )
+    spec = _spec(tmp_path, 5)
+    used = ResourceEstimate(ResourceDemand(host_mem_bytes=999 * MIB, vram_bytes=80 * MIB))
+    result = TaskResult(
+        task_id=spec.task_id,
+        status=TaskStatus.SUCCEEDED,
+        objectives=(1.0,),
+        workdir=spec.workdir,
+        resource_summary={
+            "host_mem_bytes": {"peak": None, "source": "unknown"},
+            "vram_bytes": {"peak": 80 * MIB, "source": "pid"},
+        },
+        family=spec.family,
+    )
+    predictor.record(result, spec, used)
+    record = predictor.store.all()[-1]
+    assert record.host_known is False
+    est = predictor.estimate(spec)
+    # Host falls back to the configured default, not the 999 MiB estimate.
+    assert est.demand.host_mem_bytes < 200 * MIB
+
+
+def test_legacy_zero_records_are_not_measured(tmp_path: Path) -> None:
+    predictor = HistoryPredictor(
+        PredictorConfig(default_host_mib=100, default_vram_mib=50), tmp_path
+    )
+    spec = _spec(tmp_path, 6)
+    path = tmp_path / "predictor" / "records.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    legacy = {
+        "task_id": "old",
+        "family": spec.family,
+        "config_hash": HistoryPredictor.config_hash(spec.config),
+        "config": spec.config,
+        "status": TaskStatus.SUCCEEDED.value,
+        "error_type": None,
+        "demand_vram": 0,
+        "demand_host": 0,
+        "peak_vram": 0,
+        "peak_host": 0,
+        "duration_s": 1.0,
+        "censored": False,
+    }
+    path.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    est = predictor.estimate(spec)
+    assert est.demand.source == "default"
+    assert est.demand.host_mem_bytes == 100 * MIB
+    assert est.demand.vram_bytes == 50 * MIB
+
+
+def test_censored_uses_observed_lower_bound_without_ratchet(tmp_path: Path) -> None:
+    predictor = HistoryPredictor(PredictorConfig(), tmp_path)
+    spec = _spec(tmp_path, 7)
+    used = ResourceEstimate(ResourceDemand(vram_bytes=500 * MIB, host_mem_bytes=600 * MIB))
+    failed = TaskResult(
+        task_id=spec.task_id,
+        status=TaskStatus.FAILED,
+        error_type="host_oom_guard",
+        workdir=spec.workdir,
+        resource_summary={
+            "host_mem_bytes": {"peak": 100 * MIB, "source": "pss"},
+            "vram_bytes": {"peak": 50 * MIB, "source": "pid"},
+        },
+        family=spec.family,
+    )
+    predictor.record(failed, spec, used)
+    record = predictor.store.all()[-1]
+    assert record.demand_host == 100 * MIB
+    assert record.demand_vram == 50 * MIB
+    assert record.host_known is True
 
 
 def test_failure_is_censored(tmp_path: Path) -> None:

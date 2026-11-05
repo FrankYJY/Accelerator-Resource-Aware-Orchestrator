@@ -254,8 +254,9 @@ if torch.cuda.is_available():
 - `source.module` / `build_task` / `family` / `config_format`
 - `base_dir`（相对路径基准）
 - `scheduler.placement_policy`（见下）
+- `scheduler.vram_reserve_mib`（每卡固定外部显存余量）
 - `monitor.pid_probe`（PID 精确归因探针；见 §2.4.1）
-- `host_mem`（按机器校准）
+- `host_mem`（host 外部/保留余量；按机器校准）
 - `dashboard`（如需要）
 
 按模式追加：
@@ -270,6 +271,8 @@ if torch.cuda.is_available():
 - `first_fit`：device index 最小的可放卡；
 - `round_robin`：设备轮转；
 - `by_utilization`：GPU 利用率最低，无利用率数据时回退 `least_loaded`。
+
+任务启动时按预测峰值加入 reservation；running 任务的生命周期内不得被新任务挤占预约资源。任务成功、失败、超时、OOM、取消或启动失败后释放。`host_mem.reserve` 和 `scheduler.vram_reserve_mib` 是固定外部 headroom；已启动任务不驱逐、不为新外部任务让路。
 
 ### 2.7 Python 环境
 

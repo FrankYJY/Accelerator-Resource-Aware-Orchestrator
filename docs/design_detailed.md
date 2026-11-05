@@ -87,6 +87,20 @@ Runner 在子进程 env 里**只设置一次**：
 
 任务按生成顺序排队；只有队首 H 有“预留权”。不绑定具体卡，因为不预测时长，无法知道哪张卡先空出来。
 
+每个任务启动前把**预测峰值**加入 `ResourceLedger`，任务结束/失败/超时/OOM/取消/启动失败后统一释放。reservation 在整个任务生命周期持有；当前实际用量低不会释放预约。若实测峰值超过预约，只上调预约并阻止新任务。
+
+容量与预约（每张卡 d）：
+
+- `H_cap = H_total - host_mem.reserve`
+- `V_cap(d) = T(d) - scheduler.vram_reserve_mib`
+- `H_reserved = Σ running.host_reserved`
+- `V_reserved(d) = Σ running.vram_reserved(d)`
+- 候选任务还必须满足：
+  - `H_reserved + new.host <= H_cap`
+  - `V_reserved(d) + new.vram <= V_cap(d)`
+
+实际安全检查和 reservation 检查同时保留：当前 `available`/`U_actual` 防止立即爆，reservation 防止运行任务未来峰值把容量吃掉。
+
 定义（每张卡 d）：
 
 - `T(d)`：卡总显存；
@@ -116,6 +130,7 @@ host 内存：
    - 不成立就不放 T（T 留在队列，不丢弃）。
 3. 队首被放行或跳过时，重置 `B`/`B_host`（新队首把当前运行任务视为“会结束的旧任务”）。
 4. `d_H.vram > max T(d)` 或 `d_H.host > H_total - R` → `never_fits`，跳过。
+5. 正常任务还必须通过 `ResourceLedger` 的 host/vram 预约总量检查；当前实际检查和预约检查同时满足才启动。
 
 例子：卡 24 GiB，外部 2 GiB，运行中预测 10 GiB → `F_now=12`；队首需 16 GiB，现在放不下，但 `F_future=22 ≥ 16`，等待。回填 5 GiB 后 `F_future=17`，仍可；再回填 3 GiB 则 `F_future=14 < 16`，拒绝。当前任务结束后队首即可放。
 
@@ -149,6 +164,8 @@ host 内存：
 - 阶段 A：每卡同时 1 个任务，卡间并行；K=3 个“尝试”/卡（成功失败都算），总量 `K × 卡数`。
 - 纯随机采样，不显式塞极值配置。
 - 所有任务都运行，唯一例外是 host 内存硬保护：启动前 `H_avail ≥ R`，运行中看门狗仍生效。
+- 冷启动任务照常创建 reservation；`force=True` 只绕过预约容量检查，不绕过实际 host 安全线和一卡一任务约束。reservation 标记 `forced/overcommitted`，任务结束后正常释放。
+- 冷启动阶段不启用普通多任务装箱；全部冷启动任务结束后再进入 reservation 调度。
 - 阶段 A 的预算用完后，等待已启动的冷启动任务全部结束，再进入阶段 B（预测准入）。
 - 失败记录原因：`vram_oom`、`host_oom_guard`、`timeout`、`nonzero_exit`、`invalid_config`。
 - 当前单族，K 按卡计；未来多族再讨论按族覆盖。
@@ -210,14 +227,17 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 
 ## 5. Predictor
 
-- 历史按 `family + config_hash` 索引；记录成功/失败、峰值、估计值、时长。
+- 历史按 `family + config_hash` 索引；记录成功/失败、观测峰值、删失下界、估计值、时长。
+- `host_known` / `vram_known` 标记该维度是否有真实测量；未知字段不进入 exact/family p95。
 - 估计优先级：
-  1. 同配置成功样本 → p95（或 max）峰値；
-  2. 同族样本 → max × safety（默认 1.15）；
-  3. 无样本 → 默认值（host 1 GiB，vram 1 GiB，可配置）。
-- 失败样本：`vram_oom` / `host_oom_guard` 作为删失下界，取 `max(观测峰值, 当时估计)`，置信度降低。
-- 任务显存无法归因（容器 PID 不匹配、同卡多进程且无 self-report）：记录 `vram_known=false`，peak 用当时准入估计，不写 0。
-- 输出 `ResourceDemand + confidence + source`；可行性由调度器结合设备状态判断。
+  1. 同配置的成功测量样本 → p95；
+  2. 同族的成功测量样本 → p95；
+  3. 没有测量样本 → 默认值（host 1 GiB，vram 1 GiB，可配置），并标低置信度。
+- 失败样本：`vram_oom` / `host_oom_guard` 只保留观测下界；没有观测时用稳定默认值，不把 estimate 写回 demand，也不递归乘 safety。
+- `safety_factor` 只在最终输出估计时应用一次；不参与历史记录生成。
+- 任务显存/主机内存无法归因时：`vram_known=false` / `host_known=false`，不写 0，也不把 estimate 伪装成实测。
+- 旧 schema 记录（没有 known/source 字段）视为未测量；旧 0 记录不会进入精确历史。
+- 输出 `ResourceDemand + confidence + source`；可行性由调度器结合 reservation 和设备状态判断。
 - 不预测时长；时长只记录统计。
 - 为什么先不用 ML：冷启动数据少，分位数/规则更稳、可解释；几百条样本后可上 LightGBM/kNN，输入配置特征 + 外部负载。
 
@@ -237,7 +257,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
   6. 任务可选写 `<workdir>/resource_monitor/self_report.json` 的 `{"peak_vram": bytes}`；PID 不可用时优先于 device-delta。
 - 不再做 in-band 全任务 PID/NVML PID 集合发现。probe 未确认时直接走回退链，避免等待第一波任务；任务运行期只做一次本地检查“本任务进程树是否有 PID 出现在 NVML”，防止 probe 成功后任务处于不同 namespace。
 - probe 依赖能 import torch 且初始化 CUDA 的 Python；通过 `monitor.pid_probe.python` 指定。probe 启动失败/环境不可用只记 inconclusive，不阻塞实验。
-- 没有测量值时，predictor 记录估计值并标 `vram_known=false`，后续估算不会把 unknown 当成 0。
+- 没有测量值时，predictor 使用稳定默认/family 回退，并标 `host_known=false`/`vram_known=false`；不会把 unknown 当成 0，也不会把回退值写回实测历史。
 
 ### 6.2 数据布局
 
@@ -263,17 +283,17 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 ```
 
 - `meta.json`：task/trial id、family、config hash、device uuid、start/end、status、error_type。
-- `samples.jsonl`：1s 采样；进程树 RSS/CPU、本任务显存（`vram_bytes=null` 表示无法归因）；`pid_vram_bytes` 始终记录 per-PID 候选。
+- `samples.jsonl`：1s 采样；进程树 PSS/RSS/CPU、本任务显存（`vram_bytes=null` 表示无法归因）；`pid_vram_bytes` 始终记录 per-PID 候选。
 - `summary.json`：peak/mean/p95/p99、样本数、时长；`vram_bytes` 含 `source`、`known_samples`、`unknown_samples`，peak 可为 null；`pid_vram_bytes` 是候选统计。
 - `self_report.json`：可选任务契约；`peak_vram` 为字节数，PID 不可用时优先于 NVML delta。
 - `system.jsonl`：host、每卡 total/used/util；外部占用由调度器结合运行任务估算。
 - `index.jsonl`：一任务一行，dispatcher 单写者。
-- `state.json`：队列、运行中、计数、设备、host、看门狗、冷启动剩余、`scheduler.vram_attribution`（probe 模式/命中数）；原子写（temp + replace）。
+- `state.json`：队列、运行中、计数、设备、host、看门狗、冷启动剩余、`scheduler.vram_attribution`（probe 模式/命中数）、`scheduler.reservations`（host/vram 预约明细、forced/overcommitted）；原子写（temp + replace）。
 
 ### 6.3 开销与精度
 
 - 1s 采样；pynvml + psutil 常驻，不起 `nvidia-smi` 子进程；批量 flush。
-- RSS 求和会重复计算共享页，作为近似；后续 cgroup 更准。
+- host 内存优先 PSS 对进程树求和；PSS 不可用回退 RSS 并记录 `host_source=rss`。RSS 会重复计算共享页，admission 默认用 PSS；有独立 cgroup 时可直接用 cgroup peak。
 - 外部显存：`max(0, NVML used - 我们运行任务估计)`；host 直接看 available。
 - 任务显存 delta 依赖“该卡仅一个 GPU 进程”；同卡多任务并行时由任务自报峰值补足，否则 unknown。
 - GPU 利用率/带宽通常只有设备级，per-process 归因只做近似观测。
@@ -381,22 +401,22 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - 采样间隔、原始数据保留/降采样策略。
 - SystemMonitor 放 Dispatcher 线程还是独立进程。
 - 冷启动预算用完后是“等运行中的冷启动任务全部结束”还是立即切阶段 B（当前设计为前者）。
-- Predictor 默认值（host 1 GiB / vram 1 GiB）是否合适。
+- Predictor 默认值（host 1 GiB / vram 1 GiB）保持当前配置；冷启动/部署方负责校准，不在代码里自动抬高。
 
 ## 15. 当前实现状态
 
 已实现并测试：
 
-- `orchestrator/scheduler`：FIFO + 队首预留不变量、回填、冷启动、目标计数、失败/跳过。
+- `orchestrator/scheduler`：FIFO + 队首预留不变量、reservation ledger、回填、冷启动、目标计数、失败/跳过。
 - `orchestrator/runner`：子进程、单次设备 env、进程树清理、超时、result.json、host 看门狗接口。
-- `orchestrator/monitor`：psutil 进程树采样、NVML（可选）、SystemMonitor、JSONL/summary/index/state。
-- `orchestrator/predictor`：配置/族历史、分位数、失败删失。
+- `orchestrator/monitor`：PSS/RSS 进程树采样、PID 探针、NVML（可选）、SystemMonitor、JSONL/summary/index/state。
+- `orchestrator/predictor`：配置/族历史、分位数、host/vram measured 标记、失败删失下界。
 - `orchestrator/sources/optuna_source.py`：单 dispatcher ask/tell、SQLite WAL、trial user attrs、累计 baseline、旧 RUNNING 标 FAIL。
 - `orchestrator/sources/grid_source.py`：固定网格 × replicates、study 记录、续跑覆盖检测、ramp/可选冷启动调度。
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、58 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、68 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

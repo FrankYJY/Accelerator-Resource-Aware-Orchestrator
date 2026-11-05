@@ -23,7 +23,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"[fake_task] task={os.environ.get('ORCH_TASK_ID')} mem_mb={mem_mb} sleep_s={sleep_s}")
 
-    # Allocate and touch host memory so the monitor sees a realistic RSS peak.
+    # Allocate and touch host memory so the monitor sees a realistic peak.
     size = int(mem_mb * 1024 * 1024)
     buf = bytearray(size)
     for offset in range(0, size, 4096):

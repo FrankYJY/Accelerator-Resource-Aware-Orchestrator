@@ -1,7 +1,7 @@
 # 验证记录
 
 > 读者：维护者 / 评审者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：代码、行为、依赖、硬件或配置变化
-> 最近验证：2026-11-03
+> 最近验证：2026-11-05
 
 ## 1. 环境
 
@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 58 passed |
+| `python -m pytest -q` | 68 passed |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -45,9 +45,18 @@
 | `test_task_monitor_prefers_verified_pid_vram` / `test_task_monitor_falls_back_when_pid_not_matched` | 通过；PID 模式选中 per-PID 值，无匹配时回退 delta |
 | `test_runner_keeps_verified_pid_over_self_report` | 通过；PID 已确认时 self_report 不覆盖 |
 | `test_invalid_pid_probe_config` | 通过；探针 required_matches 非法时报错 |
+| `test_task_monitor_reports_host_memory_source` | 通过；host 采样带 `host_known` 与 `pss`/`rss` source |
+| `test_reservation_capacity_and_release` | 通过；容量限制、release 幂等 |
+| `test_forced_reservation_marks_overcommit_and_blocks_normals` | 通过；force 任务标记 overcommit，普通任务被阻止 |
+| `test_observed_peak_raises_reservation_only` | 通过；实测峰值只上调、不降低 reservation |
+| `test_runner_self_report_preserves_host_summary` | 通过；self_report 合并不丢 host 字段 |
+| `test_unmeasured_host_is_not_used_as_measured` | 通过；host 未测时不使用 estimate 作为实测 |
+| `test_legacy_zero_records_are_not_measured` | 通过；旧 0 记录不进入精确历史 |
+| `test_censored_uses_observed_lower_bound_without_ratchet` | 通过；OOM 记录保留观测下界，不递归放大 |
+| `test_invalid_vram_reserve` | 通过；负显存余量校验失败 |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]`、`scheduler.placement_policy=least_loaded` |
-| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
+| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；Windows 上 `host_mem_bytes.source=rss`；结束后 `scheduler.reservations.reservations=[]`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
 | `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；再次运行 0 新 trial |
 | 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
 | active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
@@ -67,7 +76,7 @@
 ### 未验证
 
 - NVIDIA 实卡 NVML 路径（本机无 GPU；代码按 NVML 接口实现）。
-- 容器内 Tesla V100 的启动 PID probe、device-delta 实测值、同卡多任务 self-report 精度，以及 7 卡 `least_loaded` 的 14 任务分布验收（只用 fake/FakeGpu 单元测试覆盖逻辑）。
+- 容器内 Tesla V100 的启动 PID probe、PSS host 实测、device-delta、同卡多任务 self-report 精度、reservation 长时间运行和 7 卡 `least_loaded` 的 14 任务分布验收（只用 fake/FakeGpu 单元测试覆盖逻辑）。
 - 昇腾 DCMI/npu-smi 采样（目前只有 `ASCEND_RT_VISIBLE_DEVICES` 接口）。
 - Linux cgroup v2 / Windows Job Object 硬隔离。
 - 多机、多卡任务、环节级编排。

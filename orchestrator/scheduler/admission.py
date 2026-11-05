@@ -176,17 +176,26 @@ class AdmissionController:
         demand: ResourceDemand,
         running: Iterable[RunningAllocation],
         host_extra: int = 0,
+        eligible: Callable[[DeviceInfo], bool] | None = None,
+        reserved_free: dict[str, int] | None = None,
     ) -> str | None:
         """Choose one fitting device according to ``placement_policy``.
 
         Admission checks (free VRAM and host reserve) are unchanged; the
-        policy only decides among devices that already fit.
+        policy only decides among devices that already fit. ``eligible`` is
+        an additional reservation-ledger filter; ``reserved_free`` lets
+        load-aware policies rank by post-reservation free capacity.
         """
         running = list(running)
         candidates: list[tuple[DeviceInfo, int]] = []
         for device in self.devices.values():
+            if eligible is not None and not eligible(device):
+                continue
             if self.can_place_now(demand, device.device_id, running, host_extra=host_extra):
-                candidates.append((device, self.free_now(device.device_id, running)))
+                free = self.free_now(device.device_id, running)
+                if reserved_free is not None:
+                    free = min(free, int(reserved_free.get(device.device_id, free)))
+                candidates.append((device, free))
         if not candidates:
             return None
         return POLICY_REGISTRY[self.placement_policy](self, candidates)

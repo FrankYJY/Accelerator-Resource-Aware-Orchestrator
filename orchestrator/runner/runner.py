@@ -14,6 +14,7 @@ from ..config import MonitorConfig, RunnerConfig
 from ..monitor.gpu import GpuBackend
 from ..monitor.pid_probe import VramAttributionState
 from ..monitor.task_monitor import TaskMonitor
+from ..scheduler.reservation import ResourceLedger
 from ..types import DeviceInfo, TaskResult, TaskSpec, TaskStatus
 from ..utils import atomic_write_json, ensure_dir, kill_process_tree, read_json
 
@@ -49,6 +50,7 @@ class Runner:
         config_hash: str = "",
         base_dir: Path | None = None,
         vram_attribution: VramAttributionState | None = None,
+        reservation_ledger: ResourceLedger | None = None,
     ) -> None:
         self.spec = spec
         self.device = device
@@ -59,6 +61,7 @@ class Runner:
         self.config_hash = config_hash
         self.base_dir = base_dir
         self.vram_attribution = vram_attribution
+        self.reservation_ledger = reservation_ledger
         self.thread: threading.Thread | None = None
         self.proc: subprocess.Popen[str] | None = None
         self.monitor: TaskMonitor | None = None
@@ -205,6 +208,7 @@ class Runner:
                 flush_every_samples=self.monitor_config.flush_every_samples,
                 baseline_vram_bytes=baseline_vram,
                 vram_attribution=self.vram_attribution,
+                reservation_ledger=self.reservation_ledger,
             )
             self.monitor.start()
 
@@ -353,6 +357,16 @@ class Runner:
                 "family": self.spec.family,
                 "device_id": self.device.device_id,
                 "sample_count": 0,
+                "host_mem_bytes": {
+                    "peak": None,
+                    "mean": None,
+                    "p95": None,
+                    "p99": None,
+                    "last": None,
+                    "known_samples": 0,
+                    "unknown_samples": 0,
+                    "source": "unknown",
+                },
             }
         vram_stats = summary.get("vram_bytes")
         if not isinstance(vram_stats, dict):

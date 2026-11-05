@@ -73,6 +73,7 @@ def test_cold_start_runs_task_with_default_vram_estimate(tmp_path: Path) -> None
     dispatcher.run()
     assert dispatcher.counts.completed == 1
     assert dispatcher.counts.skipped == 0
+    assert dispatcher.ledger.snapshot()["reservations"] == []
 
 
 def test_grid_source_runs_with_ramp(tmp_path: Path) -> None:
@@ -127,6 +128,7 @@ def test_grid_source_runs_with_ramp(tmp_path: Path) -> None:
     assert state["scheduler"]["placement_policy"] == "least_loaded"
     assert state["scheduler"]["ramp_one_per_device"] is True
     assert state["scheduler"]["ramp_done"] is True
+    assert dispatcher.ledger.snapshot()["reservations"] == []
     source.close()
 
 

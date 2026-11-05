@@ -7,10 +7,11 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 ## 当前实现
 
 - 单机、单卡任务、一卡多任务；NVIDIA/CPU 可用，昇腾留接口。
-- FIFO + 队首预留不变量，大任务不会因小任务插队饿死。
-- 冷启动 K=3/卡，之后按历史分位数准入。
+- FIFO + 队首预留 + 任务级峰值 reservation；运行中的预约资源不会被后续任务挤占。
+- 冷启动 K=3/卡；冷启动任务保留 reservation 记账，但由内部 force 控制位强制进入测量阶段。
 - Runner 子进程 + 单次设备可见性 env + 进程树清理 + host 内存看门狗。
-- 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；启动前 GPU PID 探针匹配后优先按 PID 精确归因，否则用整卡 delta / 任务自报；无法归因时标 unknown，不写 0。选卡策略可配置。
+- 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；主机内存优先 PSS/cgroup，VRAM 启动前 PID probe 命中后按 PID 精确归因；无法测量时标 unknown，不用 estimate 冒充实测。
+- 预测历史区分 measured/unknown；OOM 只保留观测下界，不做 safety factor 棘轮。
 - SQLite（WAL）存 Optuna。
 - 目标支持 study 累计 `target_trials`、本次增量 `increment_trials`、或两者都 null 的无上限模式。
 - 支持 Optuna/TPE 与 `source.kind=grid` 的有限网格 n 遍模式（固定参数 trial、ramp/可选冷启动、续跑覆盖检测）。
@@ -55,7 +56,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 58 passed
+python -m pytest -q          # 期望 68 passed
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -75,6 +76,10 @@ python -m orchestrator.run --config examples/config.example.yaml
 启动前编排器会运行 2~3 个短生命周期 CUDA 探针，检查探针 PID 是否出现在 NVML process list。匹配后任务显存优先按进程树 PID 求和；否则回退到 self_report、整卡 used 增量和 unknown。探针配置在 `monitor.pid_probe`，探针环境不可用不会阻塞实验。
 
 升级旧配置时注意：默认选卡已从 `best_fit` 改为 `least_loaded`；需要旧行为时显式配置 `scheduler.placement_policy: best_fit`。
+
+## 资源预约
+
+任务启动时按预测峰值加入 reservation，整个任务生命周期持有，成功/失败/超时/OOM/取消/启动失败后统一释放；当前实际用量只作为安全下限，不会因任务当前还没用满而释放预约。外部 host/GPU 占用通过 `host_mem.reserve` 和 `scheduler.vram_reserve_mib` 留固定余量；已经启动的任务不驱逐、不为新外部任务让路。冷启动仍是独立测量阶段， reservation 照常记账，由内部 force 控制位允许超过计划容量启动。
 
 ## 接入自己的搜索空间
 

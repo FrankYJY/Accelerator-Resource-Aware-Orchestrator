@@ -108,6 +108,8 @@ PLACEMENT_POLICIES = frozenset(
 class SchedulerConfig:
     # Which fitting device to choose; admission margin checks are unchanged.
     placement_policy: str = "least_loaded"
+    # Fixed per-device headroom excluded from reservation capacity.
+    vram_reserve_mib: int = 0
 
 
 @dataclass
@@ -196,6 +198,8 @@ class OrchestratorConfig:
             raise ValueError(
                 f"scheduler.placement_policy must be one of: {allowed}"
             )
+        if self.scheduler.vram_reserve_mib < 0:
+            raise ValueError("scheduler.vram_reserve_mib must be >= 0")
 
         if self.cold_start.per_device < 0:
             raise ValueError("cold_start.per_device must be >= 0")
@@ -382,7 +386,8 @@ def load_config(path: str | Path) -> OrchestratorConfig:
 
     scheduler_data = data.get("scheduler") or {}
     scheduler = SchedulerConfig(
-        placement_policy=str(scheduler_data.get("placement_policy", "least_loaded"))
+        placement_policy=str(scheduler_data.get("placement_policy", "least_loaded")),
+        vram_reserve_mib=int(scheduler_data.get("vram_reserve_mib", 0)),
     )
 
     cold_data = data.get("cold_start") or {}

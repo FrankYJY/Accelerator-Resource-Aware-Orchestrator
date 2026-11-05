@@ -49,12 +49,14 @@ Monitor
 ### 3.1 FIFO + 队首预留不变量
 
 - 队列按任务生成顺序，队首 H 有预留权。
-- `available(C) = 卡容量 - 外部占用 - 已承诺给新任务的量`。
+- 每个任务启动前把其**预测峰值**加入全局 reservation ledger；整个任务生命周期持有，任务结束/失败/超时/OOM/取消/启动失败后释放。
+- 当前实际用量不释放 reservation；如果实测峰值超过预约，只上调预约并阻止新任务，不驱逐已启动任务。
+- `available(C) = 卡容量 - 固定外部余量 - 已预约峰值 - 新任务预测峰值`。
 - H 到达：
-  - `d_H ≤ 当前空闲` → 立即放置（可与其他任务共存）。
-  - 否则等待；要求至少一张卡满足 `available(C) ≥ d_H`。
-- 后续任务 T 回填前做模拟放置；只有放置后不变量仍成立才允许。
-- host 内存是全局资源，同样进入不变量。
+  - 当前实际安全检查通过，且 reservation 计划容量通过 → 启动。
+  - 否则等待；等到前面的任务释放 reservation 后重试。
+- 后续任务 T 回填前做同样的 reservation 和队首不变量检查。
+- host 内存是全局资源，同样进入 reservation；`host_mem.reserve` 作为固定外部 headroom。
 - `d_H > 单卡容量` 或 `d_H > host 容量` → `never_fits`，跳过。
 - 不绑定具体卡；每次任务完成/新任务到达重新检查。
 - 可选启动节流：`min_start_interval_s` 控制两次任务启动之间的**全局**最小间隔（冷启动/队首/回填共用）；0 = 关闭。
@@ -62,6 +64,7 @@ Monitor
 ### 3.2 冷启动
 
 - 阶段 A：所有生成的 trial 都运行；每卡同时 1 个任务；K 默认 3，可配置。
+- 冷启动任务仍加入 reservation ledger；由 Dispatcher 内部 `force` 控制位允许其在预约容量检查不通过时启动，并标记 forced/overcommitted。实际 host 安全线仍生效。
 - K = 每张卡在冷启动期间**串行尝试**的任务数（成功/失败都算），不是并发数；总冷启动任务数 = K × 卡数（当前单族）。
 - 设备间并行；单卡上一个跑完再跑下一个。建议用全局队列按空闲卡取任务（K 为平均值）；若要严格每卡 K 个，用每卡队列。
 - 若希望冷启动全部是随机采样，Optuna 的 `n_startup_trials` 应不小于 K × 卡数，或阶段 A 改用 RandomSampler。
@@ -90,6 +93,7 @@ Monitor
 - `round_robin`：设备轮转；其他策略按 device index 升序做确定性 tie-break。
 - `by_utilization`：选 GPU 利用率最低的卡；无利用率数据时回退 `least_loaded`。
 - 策略注册在 `AdmissionController` 的 `POLICY_REGISTRY`；配置非法值启动即报错。
+- reservation 容量额外扣除 `scheduler.vram_reserve_mib`（每卡固定外部显存余量）和 `host_mem.reserve`。
 
 ## 4. 监控
 
@@ -126,14 +130,16 @@ Monitor
 - 汇总 = index（一任务一行）+ 每任务 summary；原始数据留在任务目录。
 - 原始数据用 JSONL，追加写、批量 flush；任务被 kill 时最多丢最后几秒。
 - 采样 1s 级；长任务事后可降采样。
+- host 内存优先 `psutil.memory_full_info().pss` 对进程树求和；PSS 不可用回退 RSS，并记录 `host_source`/`host_known`。
 - 任务级显存：Runner 在 Popen 前取整卡 used 基线，TaskMonitor 采样 `max(0, now - baseline)`；只有当该卡 NVML GPU 进程数恰好为 1 时才采信，否则 `vram_bytes=null` / `source=unknown`。
 - 启动前编排器运行 PID probe：短生命周期 CUDA 进程分配显存并持有；检查 probe PID 是否出现在 NVML process list。达到 `required_matches` 且成功 probe 全部匹配后，整个 run 进入 `pid` 归因模式。
 - PID 模式：TaskMonitor 每个采样点始终计算 `sum(NVML process used for task tree pids)`；本任务有匹配 PID 且值 > 0 时优先使用，否则回退 self-report / device-delta / unknown。
 - 任务可以写 `<workdir>/resource_monitor/self_report.json`（`ORCH_SELF_REPORT_PATH`），提供 `{"peak_vram": bytes}`；PID 不可用时 Runner 优先用自报峰值。
 - 不做 in-band 全任务 PID 集合发现；probe 未确认时直接走回退链，避免等待第一波任务。
-- 没有真实测量时，predictor 用准入估计而不是 0，并记录 `vram_known=false`；宁可保守，不把 unknown 当成低占用。
+- 没有真实测量时，predictor 用稳定的默认/family 回退，并记录 `host_known=false` / `vram_known=false`；不把 estimate 当实测，也不把 unknown 当成 0。
+- OOM 记录只保留观测下界；`safety_factor` 只在最终估计时应用一次，不做历史递归。
 - 监控数据不写入 Optuna SQLite。
-- 备注：RSS 求和会重复计算共享页，作为近似；后续 cgroup 更准。
+- RSS 求和会重复计算共享页；PSS 用于准入，RSS 仅保留诊断。
 
 ### 4.3 host 内存看门狗
 

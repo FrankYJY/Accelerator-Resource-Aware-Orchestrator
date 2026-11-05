@@ -194,7 +194,7 @@ async function refresh(){
       table(document.getElementById('running'), ['task','trial','device','pid','started','estimate host'], (s.running||[]).map(q => [esc(q.task_id), esc(q.trial_id), esc(q.device_id), esc(q.pid), q.started_at?new Date(q.started_at*1000).toLocaleTimeString():'-', bytes(q.estimate?.demand?.host_mem_bytes)]));
     }
     const rows = (d.tasks||[]).slice().reverse();
-    table(document.getElementById('tasks'), ['task','status','objective','device','duration','vram peak','host peak'], rows.map(t => [esc(t.task_id), `<span class="${esc(t.status)}">${esc(t.status)}</span>`, esc((t.objectives||[]).join(', ')), esc(t.device_id), t.duration_s?Number(t.duration_s).toFixed(1)+'s':'-', bytes(t.peaks?.vram_bytes), bytes(t.peaks?.host_rss_bytes)]));
+    table(document.getElementById('tasks'), ['task','status','objective','device','duration','vram peak','host peak'], rows.map(t => [esc(t.task_id), `<span class="${esc(t.status)}">${esc(t.status)}</span>`, esc((t.objectives||[]).join(', ')), esc(t.device_id), t.duration_s?Number(t.duration_s).toFixed(1)+'s':'-', bytes(t.peaks?.vram_bytes), bytes(t.peaks?.host_mem_bytes ?? t.peaks?.host_rss_bytes)]));
     drawHistory(h.rows || []);
   } catch(e) {
     document.getElementById('status').textContent = 'panel error: '+e;

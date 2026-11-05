@@ -28,8 +28,11 @@
 ## 资源与监控
 
 - 资源：host CPU、host 内存、每卡显存、GPU 利用率；带宽只观测，不做准入。
+- host 内存优先 PSS/cgroup，RSS 仅回退；记录 `host_known`/`host_source`，未知不能冒充实测。
 - 启动前用短 CUDA 进程做 PID 探针；探针 PID 与 NVML PID 匹配后，任务级显存优先按进程树 PID 求和。
 - 任务级显存回退：整卡 used 增量（device-delta）只在每卡单 GPU 进程时采信；任务可选写 `self_report.json`；无法归因标 unknown，不写 0。
+- task 启动时按预测峰值加入 reservation；任务结束/失败/取消等统一释放；预约资源不被后续任务挤占。
+- 外部 host/GPU 占用通过固定 host reserve 和每卡 `vram_reserve_mib` 留余量；已启动任务不驱逐、不为新外部任务让路。
 - 选卡策略可配置：`least_loaded`（默认）、`best_fit`、`first_fit`、`round_robin`、`by_utilization`；只影响放得下的卡之间的选择，不改变准入余量判断。
 - 监控分每任务（进程树）和整机（含外部占用），低开销。
 - 每任务数据写 `<task_output>/resource_monitor/`；整机数据写实验根目录；监控不写 Optuna 库。
@@ -40,8 +43,8 @@
 
 - 基于历史配置 / 资源样本估计需求分位数，冷启动收集样本。
 - Optuna 冷启动：K=3 / 卡，纯随机，每卡同时 1 个任务，全部运行（host 保护除外）；网格模式可选冷启动，仍过滤 never_fits。
-- 之后按预测准入；支持一卡多任务装箱。
-- 失败作为删失数据供预测器学习；不污染 Optuna 目标。
+- 之后按预测峰值 reservation 准入；支持一卡多任务装箱。
+- 失败作为删失下界供预测器学习；不把 estimate 回填成实测，不做 safety factor 棘轮。
 
 ## HPO
 

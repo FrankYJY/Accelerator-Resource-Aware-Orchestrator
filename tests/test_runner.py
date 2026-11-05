@@ -117,6 +117,33 @@ def test_runner_prefers_task_self_reported_vram(tmp_path: Path) -> None:
     assert summary["vram_bytes"]["peak"] == 123456
 
 
+def test_runner_self_report_preserves_host_summary(tmp_path: Path) -> None:
+    spec = make_spec(tmp_path)
+    monitor_dir = spec.workdir / "resource_monitor"
+    monitor_dir.mkdir(parents=True, exist_ok=True)
+    (monitor_dir / "self_report.json").write_text(
+        json.dumps({"peak_vram": 123}), encoding="utf-8"
+    )
+    runner = Runner(
+        spec=spec,
+        device=CPU,
+        runner_config=RunnerConfig(default_timeout_s=10.0),
+        monitor_config=MonitorConfig(interval_s=0.1, flush_every_samples=1),
+        result_queue=queue.Queue(),
+        gpu=None,
+    )
+    merged = runner._merge_self_report(
+        {
+            "host_mem_bytes": {"peak": 456, "source": "pss"},
+            "vram_bytes": {"peak": 10, "source": "nvml_delta"},
+        }
+    )
+    assert merged is not None
+    assert merged["host_mem_bytes"]["peak"] == 456
+    assert merged["vram_bytes"]["peak"] == 123
+    assert merged["vram_bytes"]["source"] == "self_report"
+
+
 def test_runner_keeps_verified_pid_over_self_report(tmp_path: Path) -> None:
     spec = make_spec(tmp_path)
     monitor_dir = spec.workdir / "resource_monitor"
