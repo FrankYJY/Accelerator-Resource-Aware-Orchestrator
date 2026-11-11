@@ -24,6 +24,7 @@
 - 大任务不因小任务插队而饿死：队首预留 + 其他卡回填。
 - “放不下就跳过”只用于空载也放不下；能等则等。
 - 目标：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，手动停。
+- 可选全局 `max_running` / 每卡 `max_running_per_device` 并发上限；超限只等待，不驱逐运行中任务。
 
 ## 资源与监控
 

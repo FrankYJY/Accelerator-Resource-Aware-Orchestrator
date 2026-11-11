@@ -67,6 +67,7 @@ Optuna/TPE 至少修改：
 - `source.module` / `suggest` / `build_task` / `family` / `config_format` / `sys_path`；
 - `scheduler.placement_policy`：`least_loaded`（默认）/ `best_fit` / `first_fit` / `round_robin` / `by_utilization`；
 - `scheduler.vram_reserve_mib`：每卡固定外部显存余量；`host_mem.reserve` 是 host 外部/保留余量；
+- `scheduler.max_running` / `max_running_per_device`：全局/每卡并发上限；null = 不限；
 - `monitor.pid_probe`：启动前 PID 精确归因探针；`python` 需能 import torch 并初始化 CUDA；不可用时自动回退；
 - `target_trials`（study 累计）/ `increment_trials`（本次增量），最多一个非 null；两个 null = 无上限；
 - `count_mode` / `max_asked`；
@@ -90,7 +91,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：68 passed（以当前代码为准）
+# 期望：71 passed（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples

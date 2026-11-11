@@ -30,6 +30,9 @@ scheduler:
   placement_policy: least_loaded
   # 每卡 reservation 的外部显存余量（MiB）
   vram_reserve_mib: 0
+  # 并发上限；null = 不限制
+  max_running: null
+  max_running_per_device: null
 
 # 网格模式由 source 枚举完自然结束；target/increment 留空。
 target_trials: null

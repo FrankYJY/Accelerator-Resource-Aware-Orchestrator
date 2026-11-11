@@ -7,7 +7,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 ## 当前实现
 
 - 单机、单卡任务、一卡多任务；NVIDIA/CPU 可用，昇腾留接口。
-- FIFO + 队首预留 + 任务级峰值 reservation；运行中的预约资源不会被后续任务挤占。
+- FIFO + 队首预留 + 任务级峰值 reservation；运行中的预约资源不会被后续任务挤占。支持全局 `max_running` 和每卡 `max_running_per_device` 并发上限。
 - 冷启动 K=3/卡；冷启动任务保留 reservation 记账，但由内部 force 控制位强制进入测量阶段。
 - Runner 子进程 + 单次设备可见性 env + 进程树清理 + host 内存看门狗。
 - 每任务监控（`tasks/<task_id>/.orchestrator/`）与整机监控；主机内存优先 PSS/cgroup，VRAM 启动前 PID probe 命中后按 PID 精确归因；无法测量时标 unknown，不用 estimate 冒充实测。
@@ -56,7 +56,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 68 passed
+python -m pytest -q          # 期望 71 passed
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -80,6 +80,16 @@ python -m orchestrator.run --config examples/config.example.yaml
 ## 资源预约
 
 任务启动时按预测峰值加入 reservation，整个任务生命周期持有，成功/失败/超时/OOM/取消/启动失败后统一释放；当前实际用量只作为安全下限，不会因任务当前还没用满而释放预约。外部 host/GPU 占用通过 `host_mem.reserve` 和 `scheduler.vram_reserve_mib` 留固定余量；已经启动的任务不驱逐、不为新外部任务让路。冷启动仍是独立测量阶段， reservation 照常记账，由内部 force 控制位允许超过计划容量启动。
+
+并发上限：
+
+```yaml
+scheduler:
+  max_running: 4                 # 全局同时在跑的任务数；null = 不限
+  max_running_per_device: 2      # 每张卡同时在跑的任务数；null = 不限
+```
+
+两个上限对冷启动、ramp 和正常调度都生效；超限时只等待，不驱逐已运行任务。
 
 ## 接入自己的搜索空间
 

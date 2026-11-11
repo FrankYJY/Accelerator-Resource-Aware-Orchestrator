@@ -33,7 +33,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `queue` / `running`：任务、trial、设备、估计资源
 - `system`：host 总量/可用、每卡 used/total/external/free
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
-- `scheduler`：`placement_policy`、`vram_attribution`、`reservations`、`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
+- `scheduler`：`placement_policy`、`max_running`、`max_running_per_device`、`running_by_device`、`vram_attribution`、`reservations`、`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
 - `cold_start`：是否阶段 A、剩余预算
 - `stop_asking`：是否已停止生成新 trial
 
@@ -96,6 +96,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `watchdog.below_hard` 是否持续大于 0；
 - `system.host_available_bytes` 是否低于 `watchdog.reserve_bytes`；
 - 每卡 `free_vram_bytes` 是否长期为 0；`scheduler.placement_policy` 是否符合预期，任务是否分布在多张卡；
+- `scheduler.running_by_device` 是否超过 `max_running_per_device`，总 running 是否超过 `max_running`；
 - `scheduler.reservations.overcommitted` 是否为 true、预约是否在任务结束后释放；避免账本卡死；
 - 任务 `summary.json` 的 `host_mem_bytes.source` 是 `pss` / `rss` / `unknown`；`vram_bytes.source` 是 `pid` / `self_report` / `nvml_delta` / `unknown`；unknown 不是 0；`pid_vram_bytes` 是始终采集的候选；
 - `index.jsonl` 最近任务的 `status` 是否大量 `failed` / `vram_oom` / `host_oom_guard` / `timeout`；

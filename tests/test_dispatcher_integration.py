@@ -13,6 +13,7 @@ from orchestrator.config import (
     OrchestratorConfig,
     PredictorConfig,
     RunnerConfig,
+    SchedulerConfig,
     SourceConfig,
     StudyConfig,
 )
@@ -25,6 +26,34 @@ from orchestrator.types import DeviceInfo, TaskSpec
 REPO = Path(__file__).resolve().parents[1]
 FAKE_TASK = REPO / "examples" / "fake_task.py"
 CPU = DeviceInfo(device_id="cpu", index=0, name="cpu", kind="cpu", env_var="")
+
+
+def _max_concurrency(rows: list[dict], device_id: str | None = None) -> int:
+    events: list[tuple[float, int]] = []
+    for row in rows:
+        if device_id is not None and row.get("device_id") != device_id:
+            continue
+        started = row.get("started_at")
+        ended = row.get("ended_at")
+        if started is None or ended is None:
+            continue
+        events.append((float(started), 1))
+        events.append((float(ended), -1))
+    events.sort(key=lambda item: (item[0], item[1]))
+    current = maximum = 0
+    for _, delta in events:
+        current += delta
+        maximum = max(maximum, current)
+    return maximum
+
+
+def _read_index(root: Path) -> list[dict]:
+    path = root / "resource_monitor" / "index.jsonl"
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
 def _spec(root: Path, idx: int) -> TaskSpec:
@@ -74,6 +103,72 @@ def test_cold_start_runs_task_with_default_vram_estimate(tmp_path: Path) -> None
     assert dispatcher.counts.completed == 1
     assert dispatcher.counts.skipped == 0
     assert dispatcher.ledger.snapshot()["reservations"] == []
+
+
+def test_max_running_caps_global_concurrency(tmp_path: Path) -> None:
+    root = tmp_path / "exp_max_running"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        scheduler=SchedulerConfig(max_running=1),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        increment_trials=3,
+        count_mode="completed_running",
+        max_pending=3,
+        state_write_interval_s=0.1,
+    )
+    source = FakeTaskSource([_spec(root, i) for i in range(3)])
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[CPU],
+        gpu=None,
+    )
+    dispatcher.run()
+    rows = _read_index(root)
+    assert len(rows) == 3
+    assert _max_concurrency(rows) <= 1
+    state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+    assert state["scheduler"]["max_running"] == 1
+
+
+def test_max_running_per_device_caps_per_card(tmp_path: Path) -> None:
+    root = tmp_path / "exp_max_per_device"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        scheduler=SchedulerConfig(max_running_per_device=1),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        increment_trials=4,
+        count_mode="completed_running",
+        max_pending=4,
+        state_write_interval_s=0.1,
+    )
+    source = FakeTaskSource([_spec(root, i) for i in range(4)])
+    device0 = DeviceInfo(device_id="cpu0", index=0, name="cpu0", kind="cpu", env_var="")
+    device1 = DeviceInfo(device_id="cpu1", index=1, name="cpu1", kind="cpu", env_var="")
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[device0, device1],
+        gpu=None,
+    )
+    dispatcher.run()
+    rows = _read_index(root)
+    assert len(rows) == 4
+    assert _max_concurrency(rows, "cpu0") <= 1
+    assert _max_concurrency(rows, "cpu1") <= 1
+    assert _max_concurrency(rows) <= 2
+    state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+    assert state["scheduler"]["max_running_per_device"] == 1
 
 
 def test_grid_source_runs_with_ramp(tmp_path: Path) -> None:

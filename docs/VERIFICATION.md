@@ -1,7 +1,7 @@
 # 验证记录
 
 > 读者：维护者 / 评审者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：代码、行为、依赖、硬件或配置变化
-> 最近验证：2026-11-05
+> 最近验证：2026-11-11
 
 ## 1. 环境
 
@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 68 passed |
+| `python -m pytest -q` | 71 passed |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -54,6 +54,9 @@
 | `test_legacy_zero_records_are_not_measured` | 通过；旧 0 记录不进入精确历史 |
 | `test_censored_uses_observed_lower_bound_without_ratchet` | 通过；OOM 记录保留观测下界，不递归放大 |
 | `test_invalid_vram_reserve` | 通过；负显存余量校验失败 |
+| `test_max_running_caps_global_concurrency` | 通过；index 中任务时间区间最大并发 <= 1 |
+| `test_max_running_per_device_caps_per_card` | 通过；每卡最大并发 <= 1，全局 <= 2 |
+| `test_invalid_max_running` | 通过；max_running=0 校验失败 |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]`、`scheduler.placement_policy=least_loaded` |
 | `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；Windows 上 `host_mem_bytes.source=rss`；结束后 `scheduler.reservations.reservations=[]`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |

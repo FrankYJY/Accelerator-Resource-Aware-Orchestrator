@@ -225,7 +225,7 @@ host 内存优先 PSS，PSS 不可用时回退 RSS；`summary.json` 的 `host_me
 - `round_robin`：轮转；
 - `by_utilization`：GPU 利用率最低，无数据时回退 `least_loaded`。
 
-`scheduler.vram_reserve_mib` 是每卡固定外部显存余量；host 外部余量用 `host_mem.reserve`。
+`scheduler.vram_reserve_mib` 是每卡固定外部显存余量；host 外部余量用 `host_mem.reserve`。`scheduler.max_running` / `max_running_per_device` 可限制全局/每卡同时运行任务数，null = 不限。
 
 ## 流水线设计约束
 

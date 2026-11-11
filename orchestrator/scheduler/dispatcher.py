@@ -321,6 +321,19 @@ class Dispatcher:
     def _vram_capacity(self, device: DeviceInfo) -> int:
         return max(0, int(device.total_vram_bytes) - self.vram_reserve_bytes)
 
+    def _running_on_device(self, device_id: str) -> int:
+        return sum(1 for rt in self.running.values() if rt.device_id == device_id)
+
+    def _global_cap_reached(self) -> bool:
+        limit = self.config.scheduler.max_running
+        return limit is not None and len(self.running) >= int(limit)
+
+    def _can_start_more(self, device_id: str) -> bool:
+        if self._global_cap_reached():
+            return False
+        limit = self.config.scheduler.max_running_per_device
+        return limit is None or self._running_on_device(device_id) < int(limit)
+
     def _ledger_can_acquire(self, device: DeviceInfo, demand: ResourceDemand) -> bool:
         return self.ledger.can_acquire(
             task_id="__probe__",
@@ -357,14 +370,16 @@ class Dispatcher:
 
     def _schedule_ramp(self) -> None:
         """Start at most one task per device, then hand over to normal packing."""
-        if not self.queue or self.ledger.is_overcommitted():
+        if not self.queue or self.ledger.is_overcommitted() or self._global_cap_reached():
             return
         allocations = self._allocations()
         for device in self.devices:
             if device.device_id in self._ramp_started:
                 continue
-            if not self.queue:
+            if not self.queue or self._global_cap_reached():
                 break
+            if not self._can_start_more(device.device_id):
+                continue
             if not self._can_start_now():
                 break
             if self.admission.host_available_bytes < self.host_reserve_bytes:
@@ -403,14 +418,18 @@ class Dispatcher:
                 self._reset_post_head()
                 logger.info("Cold start finished; entering prediction mode")
             return
-        if not self.queue:
+        if not self.queue or self._global_cap_reached():
             return
         busy = {rt.device_id for rt in self.running.values()}
         for device in self.devices:
             if self.cold_start_remaining <= 0 or not self.queue:
                 break
+            if self._global_cap_reached():
+                break
             if not self._can_start_now():
                 break
+            if not self._can_start_more(device.device_id):
+                continue
             if device.device_id in busy:
                 continue
             if self.admission.host_available_bytes < self.host_reserve_bytes:
@@ -435,7 +454,7 @@ class Dispatcher:
 
         # 1) Admit the FIFO head as long as it fits now.
         while self.queue:
-            if not self._can_start_now():
+            if self._global_cap_reached() or not self._can_start_now():
                 return
             head = self.queue[0]
             if self.admission.never_fits(head.estimate.demand):
@@ -447,8 +466,9 @@ class Dispatcher:
             device_id = self.admission.choose_device(
                 head.estimate.demand,
                 self._allocations(),
-                eligible=lambda device: self._ledger_can_acquire(
-                    device, head.estimate.demand
+                eligible=lambda device: (
+                    self._can_start_more(device.device_id)
+                    and self._ledger_can_acquire(device, head.estimate.demand)
                 ),
                 reserved_free=self._reserved_free_vram(),
             )
@@ -469,13 +489,13 @@ class Dispatcher:
 
         # 2) Conservative backfill while the head waits. Only admit a later
         #    task if the head can still eventually fit somewhere.
-        if not self._can_start_now():
+        if self._global_cap_reached() or not self._can_start_now():
             return
         head = self.queue[0]
         allocations = self._allocations()
         i = 1
         while i < len(self.queue):
-            if not self._can_start_now():
+            if self._global_cap_reached() or not self._can_start_now():
                 break
             pending = self.queue[i]
             if self.admission.never_fits(pending.estimate.demand):
@@ -487,8 +507,9 @@ class Dispatcher:
                 pending.estimate.demand,
                 allocations,
                 host_extra=self.post_head_host,
-                eligible=lambda device: self._ledger_can_acquire(
-                    device, pending.estimate.demand
+                eligible=lambda device: (
+                    self._can_start_more(device.device_id)
+                    and self._ledger_can_acquire(device, pending.estimate.demand)
                 ),
                 reserved_free=self._reserved_free_vram(),
             )
@@ -531,6 +552,8 @@ class Dispatcher:
         is_post_head: bool,
         force_reservation: bool = False,
     ) -> bool:
+        if not self._can_start_more(device.device_id):
+            return False
         spec = pending.spec
         acquired, overcommitted = self.ledger.try_acquire(
             task_id=spec.task_id,
@@ -838,6 +861,12 @@ class Dispatcher:
             },
             "scheduler": {
                 "placement_policy": self.admission.placement_policy,
+                "max_running": self.config.scheduler.max_running,
+                "max_running_per_device": self.config.scheduler.max_running_per_device,
+                "running_by_device": {
+                    device.device_id: self._running_on_device(device.device_id)
+                    for device in self.devices
+                },
                 "min_start_interval_s": float(self.config.min_start_interval_s),
                 "last_start_ts": self._last_start_ts or None,
                 "next_start_ts": (

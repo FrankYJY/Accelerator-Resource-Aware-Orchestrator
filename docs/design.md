@@ -57,6 +57,7 @@ Monitor
   - 否则等待；等到前面的任务释放 reservation 后重试。
 - 后续任务 T 回填前做同样的 reservation 和队首不变量检查。
 - host 内存是全局资源，同样进入 reservation；`host_mem.reserve` 作为固定外部 headroom。
+- 并发上限：`scheduler.max_running`（全局同时在跑）和 `scheduler.max_running_per_device`（每卡同时在跑）；null = 不限，超限只等待，不驱逐运行中任务；冷启动/ramp/正常调度都受约束。
 - `d_H > 单卡容量` 或 `d_H > host 容量` → `never_fits`，跳过。
 - 不绑定具体卡；每次任务完成/新任务到达重新检查。
 - 可选启动节流：`min_start_interval_s` 控制两次任务启动之间的**全局**最小间隔（冷启动/队首/回填共用）；0 = 关闭。

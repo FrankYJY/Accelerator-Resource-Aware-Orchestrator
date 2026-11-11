@@ -65,6 +65,9 @@ scheduler:
   placement_policy: least_loaded
   # 每卡从 reservation 容量中扣除的固定显存余量（MiB），用于外部 GPU 占用。
   vram_reserve_mib: 0
+  # 并发上限；null = 不限制。全局和每卡上限对冷启动/ramp/正常调度都生效。
+  max_running: null
+  max_running_per_device: null
 
 cold_start:
   # 是否启用冷启动阶段 A。

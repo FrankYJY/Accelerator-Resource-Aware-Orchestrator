@@ -101,6 +101,14 @@ Runner 在子进程 env 里**只设置一次**：
 
 实际安全检查和 reservation 检查同时保留：当前 `available`/`U_actual` 防止立即爆，reservation 防止运行任务未来峰值把容量吃掉。
 
+并发上限：
+
+- `scheduler.max_running`：全局同时在跑的任务数上限；
+- `scheduler.max_running_per_device`：每卡同时在跑的任务数上限；
+- 两者都是 `null` 表示不限；只影响新启动，不驱逐已运行任务；
+- 冷启动、ramp、normal 和 backfill 共用同一组上限；
+- 达到上限时任务继续排队，任务结束后释放运行槽位。
+
 定义（每张卡 d）：
 
 - `T(d)`：卡总显存；
@@ -166,6 +174,7 @@ host 内存：
 - 所有任务都运行，唯一例外是 host 内存硬保护：启动前 `H_avail ≥ R`，运行中看门狗仍生效。
 - 冷启动任务照常创建 reservation；`force=True` 只绕过预约容量检查，不绕过实际 host 安全线和一卡一任务约束。reservation 标记 `forced/overcommitted`，任务结束后正常释放。
 - 冷启动阶段不启用普通多任务装箱；全部冷启动任务结束后再进入 reservation 调度。
+- 冷启动同样受 `max_running` / `max_running_per_device` 限制；必要时减少同时测量的卡数。
 - 阶段 A 的预算用完后，等待已启动的冷启动任务全部结束，再进入阶段 B（预测准入）。
 - 失败记录原因：`vram_oom`、`host_oom_guard`、`timeout`、`nonzero_exit`、`invalid_config`。
 - 当前单族，K 按卡计；未来多族再讨论按族覆盖。
@@ -416,7 +425,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、68 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、71 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

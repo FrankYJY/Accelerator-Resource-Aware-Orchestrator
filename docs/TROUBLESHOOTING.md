@@ -25,6 +25,7 @@
 | 总是选第一张卡 / 多卡不均衡 | `state.json` 的 `scheduler.placement_policy` | 默认应为 `least_loaded`；见 §2.23 |
 | host 峰值远高于物理占用 | `summary.json` 的 `host_mem_bytes.source` | PSS 不可用回退 RSS；COW 共享页会重复计数；见 §2.4 |
 | 任务一直等到结束才启动 / 资源被永久占用 | `scheduler.reservations` | 检查预约是否在 finalize 释放、是否 overcommitted；见 §2.25 |
+| 任务放得进但整机响应慢 / 吞吐下降 | `scheduler.max_running`、`running_by_device` | 并发过高；设置全局/每卡上限；见 §2.26 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -298,6 +299,16 @@ another dispatcher appears to be running on this study root ...
 - 冷启动任务可以 `forced=true`、`overcommitted=true`；这是测量阶段的预期行为，任务结束后应释放。普通任务不应强制 overcommit。
 - 如果实际峰值超过预约，ledger 会上调预约；除非已有任务结束释放，否则新任务会等待，这是设计行为。
 - `scheduler.vram_reserve_mib` 和 `host_mem.reserve` 是固定外部 headroom；如果外部任务持续增长，静态余量可能不够，只能停止新启动，不驱逐已启动任务。
+
+### 2.26 吞吐下降 / 整机响应变慢
+
+reservation 只保证 host/VRAM 不超预算，不保证 CPU/IO/GPU 不争抢。多个任务“还放得下”时仍然可能把 CPU、IO 或 GPU SM 拉满：
+
+- 看 `state.json` 的 `scheduler.running_by_device` 和总 `counts.running`；
+- 先设置 `scheduler.max_running` 或 `max_running_per_device`，只限制新启动，不驱逐；
+- 再用 `uptime`、`vmstat 1`、`iostat -x 1`、`nvidia-smi`、`ps` 确认 CPU load、iowait、GPU util；
+- 任务侧限制 `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / DataLoader workers；
+- 不要用 `min_start_interval_s` 代替并发上限；它只控制启动间隔，不控制同时在跑的任务数。
 
 ## 3. 什么时候停下来升级问题
 

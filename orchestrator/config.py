@@ -110,6 +110,10 @@ class SchedulerConfig:
     placement_policy: str = "least_loaded"
     # Fixed per-device headroom excluded from reservation capacity.
     vram_reserve_mib: int = 0
+    # Concurrency caps; None means unlimited.
+    max_running: int | None = None
+    max_running_per_device: int | None = None
+    # These caps apply to cold-start, ramp and normal scheduling.
 
 
 @dataclass
@@ -200,6 +204,16 @@ class OrchestratorConfig:
             )
         if self.scheduler.vram_reserve_mib < 0:
             raise ValueError("scheduler.vram_reserve_mib must be >= 0")
+        if (
+            self.scheduler.max_running is not None
+            and self.scheduler.max_running < 1
+        ):
+            raise ValueError("scheduler.max_running must be >= 1 or null")
+        if (
+            self.scheduler.max_running_per_device is not None
+            and self.scheduler.max_running_per_device < 1
+        ):
+            raise ValueError("scheduler.max_running_per_device must be >= 1 or null")
 
         if self.cold_start.per_device < 0:
             raise ValueError("cold_start.per_device must be >= 0")
@@ -385,9 +399,17 @@ def load_config(path: str | Path) -> OrchestratorConfig:
     )
 
     scheduler_data = data.get("scheduler") or {}
+    max_running = scheduler_data.get("max_running")
+    max_running_per_device = scheduler_data.get("max_running_per_device")
     scheduler = SchedulerConfig(
         placement_policy=str(scheduler_data.get("placement_policy", "least_loaded")),
         vram_reserve_mib=int(scheduler_data.get("vram_reserve_mib", 0)),
+        max_running=int(max_running) if max_running is not None else None,
+        max_running_per_device=(
+            int(max_running_per_device)
+            if max_running_per_device is not None
+            else None
+        ),
     )
 
     cold_data = data.get("cold_start") or {}
