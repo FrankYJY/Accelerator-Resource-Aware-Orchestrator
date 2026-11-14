@@ -26,6 +26,8 @@ def test_yaml_example_loads_and_validates() -> None:
     assert cfg.scheduler.vram_reserve_mib == 0
     assert cfg.scheduler.max_running is None
     assert cfg.scheduler.max_running_per_device is None
+    assert cfg.max_pending == 2
+    assert cfg.max_outstanding is None
     assert cfg.monitor.pid_probe.enabled is True
     assert cfg.monitor.pid_probe.attempts == 3
     assert cfg.monitor.pid_probe.required_matches == 2
@@ -47,6 +49,8 @@ def test_grid_yaml_example_loads_and_validates() -> None:
     assert cfg.scheduler.vram_reserve_mib == 0
     assert cfg.scheduler.max_running is None
     assert cfg.scheduler.max_running_per_device is None
+    assert cfg.max_pending == 4
+    assert cfg.max_outstanding is None
     assert cfg.monitor.pid_probe.enabled is True
     assert cfg.target_trials is None
     assert cfg.increment_trials is None
@@ -93,6 +97,12 @@ def test_invalid_max_running(tmp_path: Path) -> None:
         scheduler=SchedulerConfig(max_running=0),
     )
     with pytest.raises(ValueError, match="max_running"):
+        cfg.validate()
+
+
+def test_invalid_max_outstanding(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(experiment_root=tmp_path, max_outstanding=0)
+    with pytest.raises(ValueError, match="max_outstanding"):
         cfg.validate()
 
 

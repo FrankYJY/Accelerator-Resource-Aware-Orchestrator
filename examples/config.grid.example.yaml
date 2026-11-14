@@ -77,6 +77,8 @@ predictor:
 
 max_asked: null
 max_pending: 4
+# queued + running 总数上限；null = 使用 max_pending（示例中为 4）。
+max_outstanding: null
 min_start_interval_s: 0.0
 state_write_interval_s: 1.0
 devices: null

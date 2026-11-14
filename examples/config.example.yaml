@@ -144,6 +144,10 @@ count_mode: completed_running
 max_asked: null
 # 队列最多提前生成多少个任务；取值 >= 1。
 max_pending: 2
+# 已 ask 但未完成（queued + running）的总数上限；null = 使用 max_pending（示例中为 2，
+# 会同时把在飞任务总数限制为 2）。需要更高吞吐时显式设置，例如 8~16。
+# 该上限用于避免 TPE 在并发下持续 ask 出重复配置。
+max_outstanding: null
 # 两次任务启动之间的全局最小间隔（秒）；取值 >= 0；0 = 不限制。
 # 用于错开启动高峰（数据加载/CUDA context/内存尖峰）；会降低吞吐。
 min_start_interval_s: 0.0

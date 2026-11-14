@@ -256,13 +256,14 @@ if torch.cuda.is_available():
 - `scheduler.placement_policy`（见下）
 - `scheduler.vram_reserve_mib`（每卡固定外部显存余量）
 - `scheduler.max_running` / `scheduler.max_running_per_device`（全局/每卡并发上限；null = 不限）
+- `max_pending` / `max_outstanding`（队列深度 / queued + running 总数；见下）
 - `monitor.pid_probe`（PID 精确归因探针；见 §2.4.1）
 - `host_mem`（host 外部/保留余量；按机器校准）
 - `dashboard`（如需要）
 
 按模式追加：
 
-- **Optuna/TPE**：`source.kind: optuna`、`source.suggest`；`target_trials` / `increment_trials` 最多一个非 null（或都为 null 无上限）；`count_mode` / `max_asked`；`cold_start.per_device`。
+- **Optuna/TPE**：`source.kind: optuna`、`source.suggest`；`target_trials` / `increment_trials` 最多一个非 null（或都为 null 无上限）；`count_mode` / `max_asked`；`cold_start.per_device`；并发 ask 时务必设置 `max_outstanding`（见下）。
 - **网格**：`source.kind: grid`、`source.grid`、`source.replicates`；`target_trials` / `increment_trials` 都留 null；默认 ramp，设置 `cold_start.enabled=true` 且 `per_device>0` 可改用 K 轮冷启动。
 
 选卡策略 `scheduler.placement_policy`（只影响放得下的卡之间的选择）：
@@ -274,6 +275,8 @@ if torch.cuda.is_available():
 - `by_utilization`：GPU 利用率最低，无利用率数据时回退 `least_loaded`。
 
 任务启动时按预测峰值加入 reservation；running 任务的生命周期内不得被新任务挤占预约资源。任务成功、失败、超时、OOM、取消或启动失败后释放。`host_mem.reserve` 和 `scheduler.vram_reserve_mib` 是固定外部 headroom；已启动任务不驱逐、不为新外部任务让路。`scheduler.max_running` / `max_running_per_device` 可额外限制全局/每卡同时运行任务数，冷启动、ramp、normal 都受约束。
+
+`max_pending` 只限制队列深度（已 ask、尚未进入 running）；`max_outstanding` 限制已 ask 未完成（queued + running）总数，`null` 时回退为 `max_pending`。它同时限制在飞任务总数：若 `max_outstanding` 小于 `max_running` 允许的并发，实际只会跑到 `max_outstanding` 个任务。TPE 模式下每个 `ask()` 都会创建一条 RUNNING trial，未完成 trial 太多会让采样器反复看到同一个已完成集合；因此并发 ask 时应显式设置 `max_outstanding`。`OptunaTaskSource` 默认创建 `TPESampler(constant_liar=True)`，让 RUNNING trial 以虚拟目标参与建模；旧版 Optuna 不支持该参数时记录 warning，并依赖 `max_outstanding` 限制未完成 trial。纯类别空间即使没有重复 trial，也可能出现重复配置；必要时给搜索空间增加有意义的连续维度。
 
 ### 2.7 Python 环境
 

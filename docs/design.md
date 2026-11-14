@@ -58,6 +58,7 @@ Monitor
 - 后续任务 T 回填前做同样的 reservation 和队首不变量检查。
 - host 内存是全局资源，同样进入 reservation；`host_mem.reserve` 作为固定外部 headroom。
 - 并发上限：`scheduler.max_running`（全局同时在跑）和 `scheduler.max_running_per_device`（每卡同时在跑）；null = 不限，超限只等待，不驱逐运行中任务；冷启动/ramp/正常调度都受约束。
+- `max_pending` 只限制队列深度；`max_outstanding` 限制 queued + running，null 时回退 `max_pending`。它限制 TPE 并发 ask 的未完成 trial 数。
 - `d_H > 单卡容量` 或 `d_H > host 容量` → `never_fits`，跳过。
 - 不绑定具体卡；每次任务完成/新任务到达重新检查。
 - 可选启动节流：`min_start_interval_s` 控制两次任务启动之间的**全局**最小间隔（冷启动/队首/回填共用）；0 = 关闭。
@@ -187,8 +188,14 @@ Monitor
   - `completed_running`：只数 COMPLETE + 实际 running；跳过/失败不计。
   - `asked`：asked/总 trial 数，包含跳过/失败。
 - 已知简化：最终完成数可能略少于/略多于目标（在飞、跳过、失败）；不做补偿重试。
-- 队列有界（`max_pending`），避免大量 RUNNING 空挂。
+- 队列有界（`max_pending`），避免大量 RUNNING 空挂；`max_outstanding` 限制 queued + running。
 - 续跑加载已有 study；旧 RUNNING 在 active-run 租约获取后自动标 FAIL；队列不持久化。
+
+### 5.3 TPE 并发采样
+
+- 创建 `TPESampler(constant_liar=True, ...)`，让 RUNNING trial 以虚拟目标参与建模；否则纯类别空间在 ask 快于完成时会反复给出同一配置。
+- `max_outstanding` 限制已 ask 未完成数量；旧版 Optuna 不支持 `constant_liar` 时记录 warning，并依赖该上限减轻轻微重复。
+- 纯类别空间仍建议增加有意义的连续维度；这不是调度正确性的前提，但能进一步降低重复率。
 
 ## 6. Runner 契约
 

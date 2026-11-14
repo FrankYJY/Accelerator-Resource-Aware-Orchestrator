@@ -30,6 +30,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `mode`：`cold_start` / `running` / `stopping` / `done`
 - `counts`：`asked / queued / running / completed / failed / skipped / cancelled`
 - `target_mode` / `target_trials` / `increment_trials` / `source_total_trials` / `cumulative_baseline`：目标模式与计数
+- `max_pending` / `max_outstanding`：队列深度 / queued + running 上限（`max_outstanding` 是生效值）
 - `queue` / `running`：任务、trial、设备、估计资源
 - `system`：host 总量/可用、每卡 used/total/external/free
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
@@ -88,6 +89,13 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - 续跑同一 study root 时自动跳过终态单元格，RUNNING 由 active-run 接管后标 FAIL；
 - 网格跑完 source 返回 None，实验结束，没有 TPE 阶段。
 
+### 2.7 TPE 并发与未完成 trial
+
+- `max_pending` 只限制队列深度；`max_outstanding` 限制已 ask 未完成（queued + running）总数，`null` 时回退为 `max_pending`。
+- TPE 模式下每个 `ask()` 都是一条 RUNNING trial；并发 ask 时设置 `max_outstanding`，避免大量未完成 trial 让采样器反复看到同一个已完成集合。
+- sampler 默认启用 `constant_liar=True`（RUNNING trial 以虚拟目标参与建模）。`core.log` 出现 `does not support constant_liar` 说明 Optuna 版本过旧，只能依赖 `max_outstanding` 限制重复。
+- 纯类别空间仍可能产生重复配置；重复率检查与 SQL 见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.27。
+
 ## 3. 健康检查
 
 建议每次查看：
@@ -97,6 +105,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `system.host_available_bytes` 是否低于 `watchdog.reserve_bytes`；
 - 每卡 `free_vram_bytes` 是否长期为 0；`scheduler.placement_policy` 是否符合预期，任务是否分布在多张卡；
 - `scheduler.running_by_device` 是否超过 `max_running_per_device`，总 running 是否超过 `max_running`；
+- TPE 模式下 `max_outstanding` 是否过小/过大；已完成 trial 的配置重复率是否异常（检查方法见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.27）；
 - `scheduler.reservations.overcommitted` 是否为 true、预约是否在任务结束后释放；避免账本卡死；
 - 任务 `summary.json` 的 `host_mem_bytes.source` 是 `pss` / `rss` / `unknown`；`vram_bytes.source` 是 `pid` / `self_report` / `nvml_delta` / `unknown`；unknown 不是 0；`pid_vram_bytes` 是始终采集的候选；
 - `index.jsonl` 最近任务的 `status` 是否大量 `failed` / `vram_oom` / `host_oom_guard` / `timeout`；

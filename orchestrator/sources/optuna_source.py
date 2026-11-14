@@ -61,10 +61,25 @@ class OptunaTaskSource:
             "direction": study_config.direction,
             "load_if_exists": True,
         }
+        sampler_kwargs: dict[str, Any] = {}
         if study_config.sampler_startup_trials is not None:
-            kwargs["sampler"] = optuna.samplers.TPESampler(
-                n_startup_trials=int(study_config.sampler_startup_trials)
+            sampler_kwargs["n_startup_trials"] = int(
+                study_config.sampler_startup_trials
             )
+        try:
+            # Concurrent trials are RUNNING in the study. Without this flag,
+            # TPE does not see them and can repeatedly propose the same
+            # categorical configuration while generation outpaces completion.
+            sampler = optuna.samplers.TPESampler(
+                constant_liar=True, **sampler_kwargs
+            )
+        except TypeError:
+            logger.warning(
+                "Installed Optuna TPE sampler does not support constant_liar; "
+                "relying on max_outstanding to limit concurrent RUNNING trials"
+            )
+            sampler = optuna.samplers.TPESampler(**sampler_kwargs)
+        kwargs["sampler"] = sampler
         self.study = optuna.create_study(**kwargs)
         self._enable_wal()
         self._trials: dict[str, Any] = {}

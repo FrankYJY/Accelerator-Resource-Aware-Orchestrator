@@ -138,7 +138,11 @@ class OrchestratorConfig:
     increment_trials: int | None = None
     count_mode: str = "completed_running"  # completed_running | asked
     max_asked: int | None = None
+    # Queue depth limit (asked but not moved into the running set).
     max_pending: int = 8
+    # Max asked-but-not-finished tasks (queued + running). None falls back to
+    # max_pending so existing configs get a real outstanding cap.
+    max_outstanding: int | None = None
     # Global minimum interval between two task starts, in seconds.
     # 0 disables the gate. Applies to cold-start and normal starts.
     min_start_interval_s: float = 0.0
@@ -268,6 +272,8 @@ class OrchestratorConfig:
             raise ValueError("max_asked must be >= 1 or null")
         if self.max_pending < 1:
             raise ValueError("max_pending must be >= 1")
+        if self.max_outstanding is not None and self.max_outstanding < 1:
+            raise ValueError("max_outstanding must be >= 1 or null")
         if self.min_start_interval_s < 0:
             raise ValueError("min_start_interval_s must be >= 0")
         if self.state_write_interval_s <= 0:
@@ -486,6 +492,11 @@ def load_config(path: str | Path) -> OrchestratorConfig:
         count_mode=str(data.get("count_mode", "completed_running")),
         max_asked=data.get("max_asked"),
         max_pending=int(data.get("max_pending", 8)),
+        max_outstanding=(
+            int(data["max_outstanding"])
+            if data.get("max_outstanding") is not None
+            else None
+        ),
         min_start_interval_s=float(data.get("min_start_interval_s", 0.0)),
         state_write_interval_s=float(data.get("state_write_interval_s", 2.0)),
         devices=data.get("devices"),

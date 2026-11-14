@@ -15,6 +15,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - SQLite（WAL）存 Optuna。
 - 目标支持 study 累计 `target_trials`、本次增量 `increment_trials`、或两者都 null 的无上限模式。
 - 支持 Optuna/TPE 与 `source.kind=grid` 的有限网格 n 遍模式（固定参数 trial、ramp/可选冷启动、续跑覆盖检测）。
+- Optuna TPE 使用 `constant_liar=True`，并用 `max_outstanding` 限制已 ask 未完成 trial 数，避免并发下纯类别空间重复采样。
 - 同一 study root 有 active-run 心跳检测；续跑自动标旧 RUNNING 为 FAIL。
 - 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
 - 停止支持 `orchestrator/stop`（取消）和 `orchestrator/drain`（停止生成、等队列/运行任务跑完）。
@@ -57,7 +58,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 73 passed
+python -m pytest -q          # 期望 76 passed
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -91,6 +92,12 @@ scheduler:
 ```
 
 两个上限对冷启动、ramp 和正常调度都生效；超限时只等待，不驱逐已运行任务。
+
+另外：
+
+- `max_pending` 是队列深度（已 ask、尚未进入 running 的任务）；
+- `max_outstanding` 是 queued + running 的总数上限，`null` 时回退为 `max_pending`；它同时限制在飞任务总数，例如 `max_pending: 2` + `max_outstanding: null` 时即使 `max_running` 更大也只会跑 2 个任务；
+- TPE 并发 ask 时显式设置 `max_outstanding`，否则未完成 trial 会过多，纯类别空间容易重复采样。
 
 ## 接入自己的搜索空间
 

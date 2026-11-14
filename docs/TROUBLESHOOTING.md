@@ -26,6 +26,7 @@
 | host 峰值远高于物理占用 | `summary.json` 的 `host_mem_bytes.source` | PSS 不可用回退 RSS；COW 共享页会重复计数；见 §2.4 |
 | 任务一直等到结束才启动 / 资源被永久占用 | `scheduler.reservations` | 检查预约是否在 finalize 释放、是否 overcommitted；见 §2.25 |
 | 任务放得进但整机响应慢 / 吞吐下降 | `scheduler.max_running`、`running_by_device` | 并发过高；设置全局/每卡上限；见 §2.26 |
+| TPE 反复给出相同配置 / 重复率高 | `state.json` 的 `max_outstanding`；study 的 trial 参数 | 未完成 trial 过多；`constant_liar` 是否生效；见 §2.27 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -313,6 +314,55 @@ reservation 只保证 host/VRAM 不超预算，不保证 CPU/IO/GPU 不争抢。
 - 再用 `uptime`、`vmstat 1`、`iostat -x 1`、`nvidia-smi`、`ps` 确认 CPU load、iowait、GPU util；
 - 任务侧限制 `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / DataLoader workers；
 - 不要用 `min_start_interval_s` 代替并发上限；它只控制启动间隔，不控制同时在跑的任务数。
+
+### 2.27 TPE 重复采样 / 大量相同配置
+
+现象：并发运行多个任务时，TPE 反复给出同一组参数；study 里大量 RUNNING，但已完成 trial 的配置重复率高，尤其是纯类别搜索空间。
+
+原因：`study.ask()` 一调用 trial 就是 RUNNING。`constant_liar=False` 时 TPE 建模看不到这些 RUNNING trial；如果同时 ask 出几十个 trial，每次采样看到的已完成集合几乎相同，就会反复选同一个配置。
+
+当前行为：
+
+- `OptunaTaskSource` 默认创建 `TPESampler(constant_liar=True, ...)`，RUNNING trial 以虚拟目标参与建模；
+- `max_outstanding` 限制已 ask 未完成（queued + running）总数，`null` 时回退为 `max_pending`；
+- 旧版 Optuna 不支持 `constant_liar` 时，`core.log` 会记录 warning，并仅依赖 `max_outstanding` 限制重复。
+
+处理：
+
+```yaml
+max_pending: 2          # 队列深度
+max_outstanding: 8      # queued + running 总数；按设备数和吞吐调整
+```
+
+- 看 `state.json` 的 `max_pending` / `max_outstanding` 是否是预期值（`max_outstanding` 为生效值）；
+- 看 `core.log` 是否有 `does not support constant_liar`；有则升级 Optuna 或接受该回退；
+- 纯类别空间（如只有 `optimizer`、`scheduler` 两个枚举）本身组合有限，重复不一定是 bug；给搜索空间增加有意义的连续维度通常比继续调大上限更有效；
+- 检查已完成 trial 的配置重复率（Optuna 的 SQLite schema 将参数存在 `trial_params` 表；把 `<STUDY_NAME>` 换成配置里的 `study.name`）：
+
+```sql
+WITH sig AS (
+  SELECT trial_id, state,
+         group_concat(param_name || '=' || param_value, '|') AS signature
+  FROM (
+    SELECT t.trial_id, t.state, p.param_name, p.param_value
+    FROM trials t
+    JOIN trial_params p ON p.trial_id = t.trial_id
+    WHERE t.study_id = (
+      SELECT study_id FROM studies WHERE study_name = '<STUDY_NAME>'
+    )
+    ORDER BY t.trial_id, p.param_name
+  )
+  GROUP BY trial_id, state
+)
+SELECT state,
+       COUNT(*) AS trials,
+       COUNT(DISTINCT signature) AS distinct_configs,
+       ROUND(1.0 - 1.0 * COUNT(DISTINCT signature) / COUNT(*), 3) AS duplicate_rate
+FROM sig
+GROUP BY state;
+```
+
+`state='COMPLETE'` 的 `distinct_configs` 应接近 `trials`；如果 `COMPLETE` 重复率长期偏高，先降低 `max_outstanding`，再检查搜索空间是否有足够多的有效组合。`RUNNING` 行也会计入，这是正常的：在飞 trial 尚未完成。
 
 ## 3. 什么时候停下来升级问题
 

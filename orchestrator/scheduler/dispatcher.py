@@ -67,6 +67,11 @@ class Dispatcher:
         self.source = source
         self.predictor = predictor
         self.vram_attribution = vram_attribution or VramAttributionState()
+        self.max_outstanding = (
+            int(config.max_outstanding)
+            if config.max_outstanding is not None
+            else int(config.max_pending)
+        )
         self.devices = list(devices)
         if not self.devices:
             self.devices = [DeviceInfo(device_id="cpu", index=0, name="cpu", kind="cpu", env_var="")]
@@ -240,10 +245,15 @@ class Dispatcher:
         self.stop_asking = True
         return True
 
+    def _outstanding_count(self) -> int:
+        return len(self.queue) + len(self.running)
+
     def _maybe_ask(self) -> None:
         if self.stop_asking:
             return
         if self._drain_requested():
+            return
+        if self._outstanding_count() >= self.max_outstanding:
             return
         if self._target_reached():
             self.stop_asking = True
@@ -251,7 +261,10 @@ class Dispatcher:
         if self.config.max_asked is not None and self.counts.asked >= int(self.config.max_asked):
             self.stop_asking = True
             return
-        while len(self.queue) < int(self.config.max_pending):
+        while (
+            len(self.queue) < int(self.config.max_pending)
+            and self._outstanding_count() < self.max_outstanding
+        ):
             if self._drain_requested():
                 break
             try:
@@ -840,6 +853,8 @@ class Dispatcher:
             "cumulative_baseline": self.cumulative_baseline,
             "count_mode": self.config.count_mode,
             "max_asked": self.config.max_asked,
+            "max_pending": self.config.max_pending,
+            "max_outstanding": self.max_outstanding,
             "stop_asking": self.stop_asking,
             "cold_start": {
                 "active": self.cold_start_active,

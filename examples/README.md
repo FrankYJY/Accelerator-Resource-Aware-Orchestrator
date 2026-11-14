@@ -50,7 +50,13 @@ source:
 # 二选一；都留 null 表示无上限
 increment_trials: 100
 # target_trials: 500
+
+# 并发调度时限制未完成 trial（queued + running）；null 回退 max_pending
+max_pending: 2
+max_outstanding: 8
 ```
+
+`OptunaTaskSource` 默认使用 `TPESampler(constant_liar=True)`，让 RUNNING trial 以虚拟目标参与建模；并发 ask 时仍应设置 `max_outstanding`，否则未完成 trial 过多会导致重复采样。旧版 Optuna 不支持 `constant_liar` 时只记录 warning，此时该上限更重要。
 
 启动：
 
@@ -213,7 +219,8 @@ host 内存优先 PSS，PSS 不可用时回退 RSS；`summary.json` 的 `host_me
 - `target_trials`：study 累计目标；`increment_trials`：本次增量；**最多一个非 null**；
 - 两个都 null：无上限，`Ctrl+C` 一次或写 `<experiment_root>/orchestrator/stop` 强制停；写 `orchestrator/drain` 只停止生成，等队列/运行任务跑完；
 - 同一 `experiment_root` 同时只允许一个 core；启动会检测 `active_run.json`；
-- PID 活着但心跳过期默认拒绝，确认后加 `--force`。
+- PID 活着但心跳过期默认拒绝，确认后加 `--force`；
+- `max_pending` 限制队列深度；`max_outstanding` 限制 queued + running，`null` 回退 `max_pending`；TPE 并发 ask 时用它限制未完成 trial。
 
 ## 选卡策略
 

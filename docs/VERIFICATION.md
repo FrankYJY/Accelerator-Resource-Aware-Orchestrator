@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 73 passed |
+| `python -m pytest -q` | 76 passed |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -59,10 +59,15 @@
 | `test_invalid_max_running` | 通过；max_running=0 校验失败 |
 | `test_startup_removes_stale_drain_file` | 通过；启动删除残留 drain，任务正常启动 |
 | `test_drain_finishes_running_and_queued_without_cancel` | 通过；停止生成、完成已排队/运行任务、cancelled=0、mode=done |
+| `test_max_outstanding_caps_queued_plus_running` | 通过；queued + running 不超过 `max_outstanding`，达到上限后不再 ask |
+| `test_concurrent_asks_keep_categorical_space_diverse` | 通过；21 个已完成 + 35 次并发 ask 的纯类别空间回放，56 个 trial 中 52–53 个不同配置（验收线 ≥30）；`constant_liar=False` 对照实测 29/56 |
+| `test_ask_and_tell`（constant_liar 断言） | 通过；`study.sampler._constant_liar is True` |
+| `test_config.py` 的 `max_outstanding` 默认/非法值 | 通过；默认 null；`max_outstanding=0` 校验失败 |
+| TPE 并发全栈验收（临时 categorical adapter + `fake_task`） | 56 个 trial 全部 COMPLETE；51 个不同配置，distinct/completed=0.911（验收线 ≥0.9）；`max_pending=4`、`max_outstanding=8`、`max_running=4`；临时目录运行，未提交该配置 |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]`、`scheduler.placement_policy=least_loaded` |
-| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；Windows 上 `host_mem_bytes.source=rss`；结束后 `scheduler.reservations.reservations=[]`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物 |
-| `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；再次运行 0 新 trial |
+| `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；Windows 上 `host_mem_bytes.source=rss`；结束后 `scheduler.reservations.reservations=[]`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物。本次 TPE smoke：`max_pending=2`、生效 `max_outstanding=2`；asked=8、completed=6、failed=2（fake 的 intentional failure）；8 个 trial 配置均不同 |
+| `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；`max_pending=4`、生效 `max_outstanding=4`；再次运行 0 新 trial |
 | 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
 | active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
 | `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；core 退出后 launcher 收掉面板；面板日志显示 listening |
@@ -88,6 +93,7 @@
 - 多机、多卡任务、环节级编排。
 - Launcher `--detach` / PID 文件（未实现）。
 - 30~40 条并发流水线、长时间稳定性、共享宿主外部占用波动。
+- 真实生产 study 的 TPE 重复率统计（验收目标：小规模真实运行 distinct/completed ≥ 0.9，COMPLETE 重复率 ≤ 10%）；synthetic 纯类别空间的离线回放（21 个完成 + 35 次并发 ask，52–53/56 distinct）和全栈 56-trial 运行（0.911）已通过，但不等于生产搜索空间。统计 SQL 见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.27。
 - 浏览器端资源面板的视觉/交互检查（只验证了 HTTP 与 JS 语法）。
 - Windows 进程树清理的极端情况（daemon、权限拒绝）。
 - 多目标 Optuna、Postgres/MySQL storage。

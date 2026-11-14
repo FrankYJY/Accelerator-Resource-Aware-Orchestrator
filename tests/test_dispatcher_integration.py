@@ -212,6 +212,46 @@ def test_max_running_caps_global_concurrency(tmp_path: Path) -> None:
     assert state["scheduler"]["max_running"] == 1
 
 
+def test_max_outstanding_caps_queued_plus_running(tmp_path: Path) -> None:
+    root = tmp_path / "exp_max_outstanding"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        scheduler=SchedulerConfig(max_running=1),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        increment_trials=4,
+        max_pending=5,
+        max_outstanding=2,
+        state_write_interval_s=0.1,
+    )
+    source = FakeTaskSource([_spec(root, i) for i in range(4)])
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[CPU],
+        gpu=None,
+    )
+    thread = threading.Thread(target=dispatcher.run, daemon=True)
+    thread.start()
+    max_seen = 0
+    try:
+        while thread.is_alive():
+            max_seen = max(max_seen, dispatcher._outstanding_count())
+            time.sleep(0.01)
+        thread.join(timeout=5.0)
+    finally:
+        dispatcher.request_stop()
+        thread.join(timeout=5.0)
+    assert max_seen <= 2
+    assert dispatcher.counts.completed == 4
+    state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+    assert state["max_outstanding"] == 2
+
+
 def test_max_running_per_device_caps_per_card(tmp_path: Path) -> None:
     root = tmp_path / "exp_max_per_device"
     config = OrchestratorConfig(
