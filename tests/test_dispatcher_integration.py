@@ -105,6 +105,82 @@ def test_cold_start_runs_task_with_default_vram_estimate(tmp_path: Path) -> None
     assert dispatcher.ledger.snapshot()["reservations"] == []
 
 
+def test_startup_removes_stale_drain_file(tmp_path: Path) -> None:
+    root = tmp_path / "exp_stale_drain"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        target_trials=1,
+        max_pending=1,
+        state_write_interval_s=0.1,
+    )
+    drain = root / "orchestrator" / "drain"
+    drain.parent.mkdir(parents=True)
+    drain.write_text("stale", encoding="utf-8")
+    source = FakeTaskSource([_spec(root, 0)])
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[CPU],
+        gpu=None,
+    )
+    dispatcher.run()
+    assert dispatcher.counts.completed == 1
+    assert drain.exists() is False
+    state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+    assert state["mode"] == "done"
+
+
+def test_drain_finishes_running_and_queued_without_cancel(tmp_path: Path) -> None:
+    root = tmp_path / "exp_drain"
+    config = OrchestratorConfig(
+        experiment_root=root,
+        study=StudyConfig(),
+        cold_start=ColdStartConfig(enabled=False, per_device=0),
+        host_mem=HostMemConfig(reserve_gib=0.1, reserve_ratio=0.0),
+        monitor=MonitorConfig(interval_s=0.1, flush_every_samples=1, enable_gpu=False),
+        runner=RunnerConfig(default_timeout_s=10.0),
+        scheduler=SchedulerConfig(max_running=1),
+        increment_trials=3,
+        max_pending=1,
+        state_write_interval_s=0.1,
+    )
+    source = FakeTaskSource([_spec(root, i) for i in range(3)])
+    dispatcher = Dispatcher(
+        config=config,
+        source=source,
+        predictor=HistoryPredictor(config.predictor, root),
+        devices=[CPU],
+        gpu=None,
+    )
+    thread = threading.Thread(target=dispatcher.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.time() + 5.0
+        while time.time() < deadline and dispatcher.counts.running < 1:
+            time.sleep(0.02)
+        assert dispatcher.counts.running >= 1
+        drain = root / "orchestrator" / "drain"
+        drain.write_text("drain", encoding="utf-8")
+        thread.join(timeout=20.0)
+        assert not thread.is_alive()
+        assert source.asked < 3
+        assert dispatcher.counts.cancelled == 0
+        assert dispatcher.counts.completed == source.asked
+        assert drain.exists() is True
+        state = json.loads((root / "orchestrator" / "state.json").read_text(encoding="utf-8"))
+        assert state["mode"] == "done"
+        assert state["stop_asking"] is True
+    finally:
+        dispatcher.request_stop()
+        thread.join(timeout=5.0)
+
+
 def test_max_running_caps_global_concurrency(tmp_path: Path) -> None:
     root = tmp_path / "exp_max_running"
     config = OrchestratorConfig(

@@ -211,7 +211,7 @@ host 内存优先 PSS，PSS 不可用时回退 RSS；`summary.json` 的 `host_me
 ## 目标与 active-run
 
 - `target_trials`：study 累计目标；`increment_trials`：本次增量；**最多一个非 null**；
-- 两个都 null：无上限，`Ctrl+C` 一次或写 `<experiment_root>/orchestrator/stop` 停；
+- 两个都 null：无上限，`Ctrl+C` 一次或写 `<experiment_root>/orchestrator/stop` 强制停；写 `orchestrator/drain` 只停止生成，等队列/运行任务跑完；
 - 同一 `experiment_root` 同时只允许一个 core；启动会检测 `active_run.json`；
 - PID 活着但心跳过期默认拒绝，确认后加 `--force`。
 

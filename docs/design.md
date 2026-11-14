@@ -19,7 +19,7 @@
 - 当前只有一个流水线族：同一入口/工作流、仅超参数不同的一组任务（单 study = 单超参空间）。`family` 仍作为元数据保留，为未来多族留口子。
 - 路径基准：`base_dir`（null = 配置文件目录）；相对 `experiment_root`、`source.sys_path`、task `cwd` 都以它为准；绝对路径原样。
 - 目录：`<experiment_root>/tasks/trial-XXXXXX/` 是 experiment_dir；`.orchestrator/` 是 task_dir（config/result/monitor/logs）。
-- 目标模式：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件手动停。
+- 目标模式：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件强制停；`drain` 文件只停止生成，让队列/运行中任务跑完。
 - 续跑：同一 study root 加载已有 study，新 trial 追加；旧 RUNNING 在获得 active-run 租约后自动标 FAIL；队列/在飞任务不恢复。
 - 同一 study root 只允许一个 active dispatcher；启动检查 `active_run.json`，活跃则报错退出；PID 活着但心跳过期默认拒绝，`--force` 才接管。
 
@@ -180,7 +180,8 @@ Monitor
 - 目标模式：
   - `target_trials`：study 累计目标；启动时从 storage 取 baseline（COMPLETE 或总 trial 数，取决于 `count_mode`）。
   - `increment_trials`：本次 dispatcher 的增量目标。
-  - 两个都 null：无上限，Ctrl+C / stop 文件手动停；启动打 warning。
+  - 两个都 null：无上限，Ctrl+C / stop 文件强制停；启动打 warning。
+  - `drain` 文件只设置 `stop_asking`，停止生成新 trial；队列和 running 继续，完成后 `mode=done`。
   - `max_asked` 仍是安全阀。
 - 统计策略 `count_mode` 与目标模式正交：
   - `completed_running`：只数 COMPLETE + 实际 running；跳过/失败不计。

@@ -149,6 +149,7 @@ class Dispatcher:
         self._decision_writer: JsonlWriter | None = None
         self._system_monitor: SystemMonitor | None = None
         self._stop_file = self.config.orchestrator_root / "stop"
+        self._drain_file = self.config.orchestrator_root / "drain"
 
     # ------------------------------------------------------------------
     def request_stop(self) -> None:
@@ -156,10 +157,11 @@ class Dispatcher:
 
     def run(self) -> None:
         self.config.prepare_dirs()
-        try:
-            self._stop_file.unlink()
-        except OSError:
-            pass
+        for stale in (self._stop_file, self._drain_file):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
         self._index_writer = JsonlWriter(self.config.monitor_root / "index.jsonl", flush_every=1)
         self._decision_writer = JsonlWriter(
             self.config.orchestrator_root / "decisions.jsonl", flush_every=1
@@ -226,8 +228,22 @@ class Dispatcher:
             return True
         return self.stop_asking and not self.queue and not self.running
 
+    def _drain_requested(self) -> bool:
+        if not self._drain_file.exists():
+            return False
+        if not self.stop_asking:
+            logger.info(
+                "Drain file detected; stopping new task generation, "
+                "waiting for queued/running tasks: %s",
+                self._drain_file,
+            )
+        self.stop_asking = True
+        return True
+
     def _maybe_ask(self) -> None:
         if self.stop_asking:
+            return
+        if self._drain_requested():
             return
         if self._target_reached():
             self.stop_asking = True
@@ -236,6 +252,8 @@ class Dispatcher:
             self.stop_asking = True
             return
         while len(self.queue) < int(self.config.max_pending):
+            if self._drain_requested():
+                break
             try:
                 spec = self.source.ask()
             except Exception:

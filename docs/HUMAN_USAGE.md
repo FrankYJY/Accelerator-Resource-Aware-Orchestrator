@@ -113,13 +113,30 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
   touch <EXPERIMENT_ROOT>/orchestrator/stop
   ```
 - 无上限（`target_trials` 和 `increment_trials` 都为 null）时，启动会打 warning；`Ctrl+C` 一次或 stop 文件结束。
-- 停止时：队列取消、运行中任务终止并标记 `cancelled`；`state.json` 最终 `mode=done`；active-run 标记删除。
+- stop 停止时：队列取消、运行中任务终止并标记 `cancelled`；`state.json` 最终 `mode=done`；active-run 标记删除。
 
-### 4.2 强制停止
+### 4.2 排空停止（drain）
+
+如果不想杀掉已排队的任务：
+
+```bash
+touch <EXPERIMENT_ROOT>/orchestrator/drain
+```
+
+- 立即停止生成新 trial；
+- 队列中和正在运行的任务继续跑完；
+- 全部结束后 `mode=done` 优雅退出；
+- 不产生任何 `cancelled` 记录；
+- `state.json` 的 `stop_asking=true`；
+- core 启动时会主动删除残留 `drain`，避免上次忘记删除导致这次一启动就停止生成；drain 文件本身在本次结束后可能仍存在，下次启动时清理；
+- `stop` 优先级更高：已有 `stop` 时按强制停止处理，不会等待排空；
+- grid 模式同样生效。
+
+### 4.3 强制停止
 
 如果 core 卡住：先看 `logs/core.log`，再终止进程树（Windows 用任务管理器/`taskkill /T`，Linux 用进程组）。**先确认没有别的实验共用同一 study/DB**。
 
-### 4.3 停止后会发生什么
+### 4.4 停止后会发生什么
 
 - 队列**不持久化**；重启 core 不会恢复未完成任务。
 - 被强杀时 storage 里可能残留 `RUNNING` trial；下次启动获得 active-run 租约后会**自动标 FAIL**。

@@ -131,7 +131,8 @@ predictor:
 
 # 目标模式：target_trials（整个 study 累计）和 increment_trials（本次增量）
 # 最多只能有一个非 null；两个都为 null = 无上限（启动 warning，Ctrl+C 一次
-# 或写 <experiment_root>/orchestrator/stop 手动停）。
+# 或写 <experiment_root>/orchestrator/stop 强制停；写 orchestrator/drain 只停止
+# 生成新 trial，让队列/运行中任务跑完）。
 # 取值：>= 1 或 null。
 target_trials: null
 increment_trials: 6

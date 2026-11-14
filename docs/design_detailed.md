@@ -202,6 +202,12 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 
 另有 `max_asked` 安全阀，防止大量不可行配置导致 study 不收敛。
 
+停止文件分两种：
+
+- `orchestrator/stop`：强制停止，取消队列/运行中任务，产生 `cancelled`；
+- `orchestrator/drain`：只设置 `stop_asking=True`，停止生成新 trial；队列和 running 继续，全部结束后 `_is_done()` 返回 true，`_shutdown()` 无任务可取消；
+- core 启动时清理残留 `stop`/`drain`；`stop` 优先于 `drain`；两种 source（optuna/grid）共用 `_maybe_ask`。
+
 已知简化：停止时在飞/排队任务可能让最终完成数略少或略多；不做补偿重试。`max_pending` 限制排队深度，避免大量 RUNNING 空挂。
 
 续跑：加载已有 study；获得 active-run 租约后把旧 RUNNING 标 FAIL；队列/在飞任务不恢复。
@@ -425,7 +431,7 @@ Dispatcher 自己维护 `asked / queued / running / completed / failed / skipped
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、71 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、73 个单元/集成/配置测试。
 
 尚未在真实硬件验证：
 

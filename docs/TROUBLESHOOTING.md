@@ -47,7 +47,8 @@
 | 任务找不到 conda/Python | `command` 里的解释器 | 核心 env ≠ 任务 env；用绝对解释器/`conda run`；见 §2.14 |
 | 面板 503 / 连不上 | 代理设置；端口 | Windows 代理；`curl --noproxy "*"`；端口未监听 |
 | HPO 面板把排队显示成 RUNNING | Optuna 语义 | `study.ask()` 即 RUNNING；用 `queue_state` user_attr；见 §2.15 |
-| core 不停 / 不启动 | `<root>/orchestrator/stop` | 残留 stop 文件；core 启动时会清理；见 §2.16 |
+| core 不停 / 不启动 | `<root>/orchestrator/stop`、`drain` | 残留 stop/drain 文件；core 启动时会清理；见 §2.16 |
+| 创建 drain 后仍在生成 trial | `core.log`、`state.json.stop_asking` | 检查 stop 是否同时存在、drain 路径/权限；见 §2.16 |
 | `state.json` 不更新 | `core.log` | core 崩溃/被强杀；重启；当前无队列恢复 |
 | launcher 起来后马上退出 | `core.log`；target 很小 | 短实验 core 先结束，面板随后被收；长实验正常；见 §2.17 |
 
@@ -203,10 +204,13 @@ python -m pip install -e /path/to/your_project
 
 `study.ask()` 一调用 trial 就是 RUNNING；排队中的 trial 在 Optuna 侧也是 RUNNING。资源面板的 `queue` 才是真实排队状态；为避免混淆，可以看 trial 的 `queue_state` user_attr。
 
-### 2.16 停止文件 / core 不停
+### 2.16 停止文件 / drain / core 不停
 
-- 停止文件：`<EXPERIMENT_ROOT>/orchestrator/stop`；
-- core 启动时会删除残留 stop 文件；如果 core 不启动，先检查该文件/权限；
+- 强制停止文件：`<EXPERIMENT_ROOT>/orchestrator/stop`；会取消队列/运行中任务；
+- 排空文件：`<EXPERIMENT_ROOT>/orchestrator/drain`；只停止生成新 trial，让队列/运行中任务跑完，不产生 cancelled；
+- core 启动时会删除残留 `stop` 和 `drain` 文件；如果 core 不启动，先检查这些文件/权限；
+- 如果 `drain` 已创建但还在生成任务：看 `core.log` 是否有 drain 日志、`state.json.stop_asking` 是否为 true；确认没有同时存在的 `stop`；
+- `stop` 优先于 `drain`；两者都存在时按强制停止处理；
 - launcher 的 `Ctrl+C` 会写 stop 文件并等待 core；超时后才 terminate；
 - 强杀 core 会留下 RUNNING trial 和可能的子进程。
 
