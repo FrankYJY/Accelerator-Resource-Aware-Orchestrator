@@ -5,13 +5,15 @@ import logging
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from .config import OrchestratorConfig, load_config
-from .utils import ensure_dir
+from .processes import new_session_kwargs, process_info
+from .utils import atomic_write_json, ensure_dir
 
 logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +23,14 @@ def _spawn(command: list[str], log_path: Path) -> tuple[subprocess.Popen, object
     ensure_dir(log_path.parent)
     fh = open(log_path, "a", encoding="utf-8")
     logger.info("Starting: %s", " ".join(command))
-    proc = subprocess.Popen(command, cwd=str(_REPO_ROOT), stdout=fh, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen(
+        command,
+        cwd=str(_REPO_ROOT),
+        stdout=fh,
+        stderr=subprocess.STDOUT,
+        text=True,
+        **new_session_kwargs(),
+    )
     return proc, fh
 
 
@@ -94,8 +103,99 @@ def _hpo_command(config: OrchestratorConfig) -> list[str] | None:
         return None
 
 
+def _display_host(host: str) -> str:
+    return "127.0.0.1" if host in {"", "0.0.0.0", "::"} else host
+
+
+def _write_panels_marker(
+    config: OrchestratorConfig,
+    config_path: Path,
+    panels: list[tuple[str, subprocess.Popen]],
+) -> None:
+    """Persist panel identities so a detached stop can find them reliably."""
+    entries = []
+    for kind, proc in panels:
+        info = process_info(proc.pid)
+        entries.append(
+            {
+                "kind": kind,
+                "pid": proc.pid,
+                "pgid": info.pgid if info is not None else None,
+                "pid_starttime": info.starttime if info is not None else None,
+                "pid_create_time": info.create_time if info is not None else None,
+                "cmdline": list(info.cmdline) if info is not None else [],
+            }
+        )
+    launcher = process_info(os.getpid())
+    atomic_write_json(
+        config.orchestrator_root / "panels.json",
+        {
+            "hostname": socket.gethostname(),
+            "root": str(config.experiment_root),
+            "config": str(config_path),
+            "launcher": {
+                "pid": os.getpid(),
+                "pgid": launcher.pgid if launcher is not None else None,
+                "pid_starttime": launcher.starttime if launcher is not None else None,
+                "pid_create_time": launcher.create_time if launcher is not None else None,
+            },
+            "panels": entries,
+        },
+    )
+
+
+def _print_stop_hint(
+    config: OrchestratorConfig,
+    config_path: Path,
+    *,
+    panels: list[tuple[str, subprocess.Popen]],
+    only_panels: bool = False,
+) -> None:
+    lines = ["", "─" * 60]
+    if only_panels:
+        lines.append(f"面板已启动: {config.experiment_root}")
+    else:
+        lines.append(f"实验已启动: {config.experiment_root}")
+        lines.append(f"  study      : {config.study.name}")
+    if any(kind == "resource" for kind, _ in panels):
+        lines.append(
+            f"  资源面板   : http://{_display_host(config.dashboard.resource_host)}:"
+            f"{config.dashboard.resource_port}"
+        )
+    if any(kind == "hpo" for kind, _ in panels):
+        lines.append(
+            f"  HPO 面板   : http://{_display_host(config.dashboard.hpo_host)}:"
+            f"{config.dashboard.hpo_port}"
+        )
+    lines.extend(
+        [
+            "",
+            "如果 SSH 断开 / 终端丢失, 但任务仍在后台运行, 用下面任一命令停止:",
+            f"  python -m orchestrator.stop --config {config_path}",
+            f"  python -m orchestrator.stop --root {config.experiment_root}",
+            "先看状态(不杀): 加 --dry-run",
+            "─" * 60,
+            "",
+        ]
+    )
+    print("\n".join(lines), flush=True)
+
+
+_STOP_EPILOG = """\
+Stop a detached run from any terminal:
+  python -m orchestrator.stop --config <CONFIG_PATH>
+  python -m orchestrator.stop --root <EXPERIMENT_ROOT>
+Preview without killing: add --dry-run
+Keep dashboards running: add --keep-panels
+"""
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Launch core + optional dashboards")
+    parser = argparse.ArgumentParser(
+        description="Launch core + optional dashboards",
+        epilog=_STOP_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--config", required=True)
     parser.add_argument("--no-panels", action="store_true", help="start only the core")
     parser.add_argument("--only-panels", action="store_true", help="start only dashboards")
@@ -106,18 +206,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    config = load_config(args.config)
+    config_path = Path(args.config).resolve()
+    config = load_config(config_path)
     config.prepare_dirs()
     ensure_dir(config.logs_root)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     core: subprocess.Popen | None = None
-    panels: list[subprocess.Popen] = []
+    panels: list[tuple[str, subprocess.Popen]] = []
     handles: list[object] = []
 
     try:
         if not args.only_panels:
-            core_cmd = [sys.executable, "-m", "orchestrator.run", "--config", str(Path(args.config).resolve())]
+            core_cmd = [
+                sys.executable,
+                "-m",
+                "orchestrator.run",
+                "--config",
+                str(config_path),
+            ]
             if args.force:
                 core_cmd.append("--force")
             core, h = _spawn(core_cmd, config.logs_root / "core.log")
@@ -143,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
                 str(int(config.dashboard.interval_s * 1000)),
             ]
             proc, h = _spawn(resource_cmd, config.logs_root / "resource_panel.log")
-            panels.append(proc)
+            panels.append(("resource", proc))
             handles.append(h)
 
             hpo_cmd = _hpo_command(config)
@@ -151,14 +258,26 @@ def main(argv: list[str] | None = None) -> int:
                 logger.warning("optuna-dashboard is not installed; HPO panel skipped")
             else:
                 proc, h = _spawn(hpo_cmd, config.logs_root / "hpo_panel.log")
-                panels.append(proc)
+                panels.append(("hpo", proc))
                 handles.append(h)
+
+        if panels:
+            _write_panels_marker(config, config_path, panels)
+        _print_stop_hint(
+            config,
+            config_path,
+            panels=panels,
+            only_panels=args.only_panels,
+        )
 
         if core is None:
             # --only-panels: stay alive until interrupted.
+            if not panels:
+                logger.warning("No panels enabled; nothing to run")
+                return 0
             while True:
                 time.sleep(0.5)
-                if panels and all(p.poll() is not None for p in panels):
+                if all(proc.poll() is not None for _, proc in panels):
                     return 0
         else:
             while True:
@@ -171,8 +290,22 @@ def main(argv: list[str] | None = None) -> int:
         logger.info("Interrupted; stopping panels then core")
         return 0
     finally:
-        for proc in panels:
-            _terminate(proc)
+        keep_marker = config.orchestrator_root / "keep_panels"
+        keep_panels = keep_marker.exists()
+        if keep_panels:
+            logger.info("keep_panels marker present; leaving %d panel(s) running", len(panels))
+            try:
+                keep_marker.unlink()
+            except OSError:
+                pass
+        else:
+            for _, proc in panels:
+                _terminate(proc)
+            if panels:
+                try:
+                    (config.orchestrator_root / "panels.json").unlink()
+                except OSError:
+                    pass
         if core is not None and core.poll() is None:
             _request_core_stop(config, core)
             _terminate(core)

@@ -1,7 +1,7 @@
 # 验证记录
 
 > 读者：维护者 / 评审者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：代码、行为、依赖、硬件或配置变化
-> 最近验证：2026-11-14
+> 最近验证：2026-11-23
 
 ## 1. 环境
 
@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 76 passed |
+| `python -m pytest -q` | 91 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -64,13 +64,32 @@
 | `test_ask_and_tell`（constant_liar 断言） | 通过；`study.sampler._constant_liar is True` |
 | `test_config.py` 的 `max_outstanding` 默认/非法值 | 通过；默认 null；`max_outstanding=0` 校验失败 |
 | TPE 并发全栈验收（临时 categorical adapter + `fake_task`） | 56 个 trial 全部 COMPLETE；51 个不同配置，distinct/completed=0.911（验收线 ≥0.9）；`max_pending=4`、`max_outstanding=8`、`max_running=4`；临时目录运行，未提交该配置 |
+| `test_scan_excludes_bash_wrapper_and_self` | 通过；只命中 `python -m orchestrator.run`；`bash -c '...'` 包装和 stop 自身被排除 |
+| `test_process_info_has_starttime_and_pgid` | Windows skip（POSIX-only）；Linux 上用 `/proc/<pid>/stat` 验证 starttime/pgid |
+| `test_stop_fake_core_and_child` | 通过；`--via-file` 停止假核心，核心和子进程都退出，marker 删除，exit 0 |
+| `test_stop_with_config_anchor` | 通过；只给 `--config` 时按配置解析 experiment_root，停止同一 fake core |
+| `test_stop_sigterm_graceful` | Windows skip（POSIX-only）；Linux 上验证 SIGTERM 走核心优雅退出 |
+| `test_stop_dry_run_does_not_kill` | 通过；输出 core，核心/子进程仍存活，exit 0 |
+| `test_stop_idempotent` | 通过；第二次 stop exit 0，输出 `Already stopped` |
+| `test_stop_isolation` | 通过；停一个假核心，另一个实验的核心/子进程存活 |
+| `test_stop_orphan_child_after_core_killed` | 通过；核心被 SIGKILL 后子进程仍存活，stop 能按 state 清理；提示 marker 残留和 `--force` |
+| `test_stop_pid_reuse_refused` | 通过；marker starttime/create_time 不匹配时 exit 2、拒绝 kill，目标进程存活 |
+| `test_stop_keep_panels` | 通过；保留面板，核心/子进程停止；随后无 `--keep-panels` 的 stop 关闭面板 |
+| `test_stop_keep_panels_without_core_returns_fast` | 通过；只有面板、没有核心时 `--keep-panels` 直接提示已停止并保留面板，不等待 launcher |
+| `test_launch_stop_hint_contains_commands` | 通过；启动提示含 config/root 两种 stop 命令和 `--dry-run` |
+| Windows 实核心 `orchestrator.stop --dry-run` | 通过；列出真实 `orchestrator.run` 核心和当前 trial，未发信号 |
+| Windows 实核心 `orchestrator.stop --via-file --yes --wait 10` | 通过；核心 exit 0、state `mode=done`、active-run marker 删除、trial 退出 |
+| Windows 实核心 `--keep-panels`（launcher + 真实 resource/HPO 面板，临时端口） | 通过；core/launcher 退出，两个面板存活，`panels.json` 保留，`keep_panels` 被 launcher 消费；随后无 `--keep-panels` 的 stop 关闭面板 |
+| Windows 双实验隔离 | 通过；停 experiment A 后 experiment B 核心和 trial 仍在运行 |
+| Windows 核心 SIGKILL 后孤儿清理 | 通过；stop 找到 state 中 trial 并停止，异常 marker 提示 `--force` |
+| Windows PID 复用伪造 marker | 通过；exit 2，拒绝 kill，目标 sleeper 存活；`--force` 只回退扫描，不杀复用 PID |
 | `python -m compileall -q orchestrator examples` | OK |
 | `python -c "from orchestrator.config import load_config; load_config('examples/config.example.yaml')"` | 通过；`source.module=examples.fake_search`、`sys_path=[]`、`scheduler.placement_policy=least_loaded` |
 | `python -m orchestrator.run --config examples/config.example.yaml` | exit 0；`state.json` 最终 `mode=done`、`target_mode=increment`；无 GPU 时 `scheduler.vram_attribution.mode=unknown`、reason=NVML/GPU unavailable；Windows 上 `host_mem_bytes.source=rss`；结束后 `scheduler.reservations.reservations=[]`；任务目录为 `tasks/trial-XXXXXX/.orchestrator/`；fake 任务在 `experiment_dir/fake_output.txt` 写业务产物。本次 TPE smoke：`max_pending=2`、生效 `max_outstanding=2`；asked=8、completed=6、failed=2（fake 的 intentional failure）；8 个 trial 配置均不同 |
 | `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；`max_pending=4`、生效 `max_outstanding=4`；再次运行 0 新 trial |
 | 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
 | active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
-| `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；core 退出后 launcher 收掉面板；面板日志显示 listening |
+| `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；stdout 打印实验路径、面板 URL 和 stop 命令提示；core 退出后 launcher 收掉面板；面板日志显示 listening；`--help` epilog 含 stop 命令 |
 | `GET /` 资源面板 | 200（HTML） |
 | `GET /api/overview` | 200（JSON） |
 | `GET /api/system?limit=10` | 200（JSON） |
@@ -81,6 +100,47 @@
 | `node --check`（仪表盘内嵌 JS） | 语法 OK |
 
 说明：fake 示例使用 `increment_trials=6`，最终 completed 可能略少/略多，是 `completed_running` 计数 + 在飞失败导致的目标偏差，不是异常；语义见 [design.md](./design.md) §5.2 和 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.10。
+
+### 2.1 停止 CLI 实际输出（Windows 实核心，路径/PID 已脱敏）
+
+`--dry-run`：
+
+```text
+Stop plan for <EXPERIMENT_ROOT>:
+  ROLE                    PID     PGID    STARTTIME  COMMAND
+  core                   <PID>        -            -  ...python.exe -m orchestrator.run --c...
+  trial[trial-000000]    <PID>        -            -  ...python.exe ...fake_task.py...
+```
+
+`--via-file --yes`：
+
+```text
+Stop plan for <EXPERIMENT_ROOT>:
+  ROLE                    PID     PGID    STARTTIME  COMMAND
+  core                   <PID>        -            -  ...python.exe -m orchestrator.run --c...
+  trial[trial-000000]    <PID>        -            -  ...python.exe ...fake_task.py...
+Wrote stop file: <EXPERIMENT_ROOT>/orchestrator/stop
+Stopped.
+```
+
+之后 core exit 0，`state.json.mode=done`，`active_run.json` 删除，trial 退出。
+
+`--keep-panels`（launcher + 两个真实面板）：
+
+```text
+  core                   <PID>        -            -  ...python.exe -m orchestrator.run --c...
+  launcher               <PID>        -            -  ...python.exe -m orchestrator.launch ...
+  trial[trial-000000]    <PID>        -            -  ...python.exe ...fake_task.py...
+  --keep-panels: leaving 2 panel process(es) running
+Wrote keep-panels marker: <EXPERIMENT_ROOT>/orchestrator/keep_panels
+  SIGTERM core pid=<PID>
+  SIGTERM trial[trial-000000] pid=<PID>
+Stopped.
+```
+
+之后 launcher 退出，两个面板存活，`panels.json` 保留，`keep_panels` 标记被 launcher 消费；再执行一次不带 `--keep-panels` 的 stop 会关闭两个面板。
+
+**未提供 nvidia-smi 前后对比**：本机无 GPU。真实 GPU 机器上的记录方式已写在 §3「未验证」。
 
 ## 3. 未验证 / 假设
 
@@ -93,6 +153,9 @@
 - 多机、多卡任务、环节级编排。
 - Launcher `--detach` / PID 文件（未实现）。
 - 30~40 条并发流水线、长时间稳定性、共享宿主外部占用波动。
+- `orchestrator.stop` 的 Linux 真实环境验收：`/proc/<pid>/stat` starttime、`killpg` 试次进程组、`bash -c` 包装排除、祖先自保护；本机 Windows 只能跑 psutil/进程树路径，POSIX-only 测试在 Linux 执行，尚未在真实 Linux 容器验证。
+- 真实 GPU 环境 `orchestrator.stop --dry-run` / 实际停止 / `nvidia-smi` 前后对比；本机无 GPU，无法提供该记录。执行方式：停止前后各跑一次 `nvidia-smi`，确认目标 core/trial PID 消失且其他实验 PID/显存不受影响。
+- 容器 PID namespace 隔离下 stop 的可见性（容器内 PID 与宿主不同；stop 应在容器内运行或使用宿主可见 PID）。
 - 真实生产 study 的 TPE 重复率统计（验收目标：小规模真实运行 distinct/completed ≥ 0.9，COMPLETE 重复率 ≤ 10%）；synthetic 纯类别空间的离线回放（21 个完成 + 35 次并发 ask，52–53/56 distinct）和全栈 56-trial 运行（0.911）已通过，但不等于生产搜索空间。统计 SQL 见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.27。
 - 浏览器端资源面板的视觉/交互检查（只验证了 HTTP 与 JS 语法）。
 - Windows 进程树清理的极端情况（daemon、权限拒绝）。
@@ -115,6 +178,8 @@ python -m pip install -r requirements.txt
 python -m pytest -q
 python -m compileall -q orchestrator examples
 python -m orchestrator.run --config examples/config.example.yaml
+# 另开终端，先预览再停止
+python -m orchestrator.stop --config examples/config.example.yaml --dry-run
 ```
 
 面板验证（Windows 代理环境）：

@@ -14,6 +14,7 @@ from ..config import MonitorConfig, RunnerConfig
 from ..monitor.gpu import GpuBackend
 from ..monitor.pid_probe import VramAttributionState
 from ..monitor.task_monitor import TaskMonitor
+from ..processes import new_session_kwargs, process_info
 from ..scheduler.reservation import ResourceLedger
 from ..types import DeviceInfo, TaskResult, TaskSpec, TaskStatus
 from ..utils import atomic_write_json, ensure_dir, kill_process_tree, read_json
@@ -69,12 +70,32 @@ class Runner:
         self._terminate_reason: str | None = None
         self.started_at: float | None = None
         self.ended_at: float | None = None
+        # Process identity captured right after spawn. Used by the stop CLI to
+        # avoid killing an unrelated process after PID reuse.
+        self._pgid: int | None = None
+        self._pid_starttime: int | None = None
+        self._pid_create_time: float | None = None
 
     # ------------------------------------------------------------------
     @property
     def pid(self) -> int | None:
         with self._lock:
             return self.proc.pid if self.proc is not None else None
+
+    @property
+    def pgid(self) -> int | None:
+        with self._lock:
+            return self._pgid
+
+    @property
+    def pid_starttime(self) -> int | None:
+        with self._lock:
+            return self._pid_starttime
+
+    @property
+    def pid_create_time(self) -> float | None:
+        with self._lock:
+            return self._pid_create_time
 
     def is_alive(self) -> bool:
         with self._lock:
@@ -164,11 +185,7 @@ class Runner:
             except Exception:
                 logger.debug("Could not capture VRAM baseline for %s", self.device.device_id)
         try:
-            popen_kwargs: dict[str, Any] = {}
-            if os.name != "nt":
-                popen_kwargs["start_new_session"] = True
-            else:
-                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            popen_kwargs: dict[str, Any] = new_session_kwargs()
             try:
                 with self._lock:
                     self.proc = subprocess.Popen(
@@ -180,6 +197,11 @@ class Runner:
                         text=True,
                         **popen_kwargs,
                     )
+                    info = process_info(self.proc.pid)
+                    if info is not None:
+                        self._pgid = info.pgid
+                        self._pid_starttime = info.starttime
+                        self._pid_create_time = info.create_time
             except OSError as exc:
                 return self._result(
                     TaskStatus.FAILED,

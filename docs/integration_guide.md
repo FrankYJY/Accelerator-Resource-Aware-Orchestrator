@@ -312,6 +312,23 @@ Runner 内部是 `Popen(command, cwd = TaskSpec.cwd or base_dir)`：
 
 当前系统强制 result/退出码、设备 env、任务目录唯一、active-run；**输出位置和脚本只读主要靠调用者遵守**。详见 [examples/README.md](../examples/README.md)。
 
+### 2.9 停止与清理
+
+从任意终端停止：
+
+```bash
+python -m orchestrator.stop --config <CONFIG_PATH> --dry-run
+python -m orchestrator.stop --config <CONFIG_PATH> --yes
+python -m orchestrator.stop --root <EXPERIMENT_ROOT> --yes
+```
+
+- 停止顺序是核心优先：先让核心取消队列/运行中任务，再兜底清理试次；否则先杀试次会被调度器重拉。
+- 试次归属使用进程组（Runner `start_new_session=True`，`state.json` 记录 `pgid`），不使用项目侧的参数名/命令行字符串匹配。
+- 被中断的试次产物是残缺的：`result.json` 可能缺失，日志/中间文件可能不完整，不能当作有效结果。
+- grid 模式：失败、跳过和取消都会写入终态（FAIL/PRUNED），续跑会视为已覆盖；要重试被 stop 打断的格子，换新的 `study.name` + `storage` + `experiment_root`。
+- `--keep-panels` 保留只读资源/HPO 面板；面板可以独立重启，不参与数据写入。
+- 不要在流水线内部 `pkill` 自己的进程或编排器进程；停止由 `orchestrator.stop` 统一处理。
+
 ## 3. 怎么放置、怎么调用
 
 ### 3.1 目录关系

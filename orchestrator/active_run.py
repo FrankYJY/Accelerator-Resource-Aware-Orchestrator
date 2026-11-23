@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .processes import process_group, process_info
 from .utils import atomic_write_json, ensure_dir, read_json
 
 logger = logging.getLogger(__name__)
@@ -27,12 +28,18 @@ class ActiveRunInfo:
     started_at: float
     heartbeat_at: float
     version: int = 1
+    # Linux-only group id and /proc starttime (field 22). Both are optional for
+    # compatibility with markers written by older versions.
+    pgid: int | None = None
+    pid_starttime: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "hostname": self.hostname,
             "pid": self.pid,
             "pid_create_time": self.pid_create_time,
+            "pgid": self.pgid,
+            "pid_starttime": self.pid_starttime,
             "started_at": self.started_at,
             "heartbeat_at": self.heartbeat_at,
             "version": self.version,
@@ -51,17 +58,20 @@ class ActiveRunInfo:
             started_at=float(data.get("started_at", 0.0)),
             heartbeat_at=float(data.get("heartbeat_at", 0.0)),
             version=int(data.get("version", 1)),
+            pgid=int(data["pgid"]) if data.get("pgid") is not None else None,
+            pid_starttime=(
+                int(data["pid_starttime"])
+                if data.get("pid_starttime") is not None
+                else None
+            ),
         )
 
 
-def _process_info(pid: int) -> tuple[bool, float | None]:
-    try:
-        import psutil
-
-        proc = psutil.Process(pid)
-        return proc.is_running(), float(proc.create_time())
-    except Exception:
-        return False, None
+def _process_info(pid: int) -> tuple[bool, float | None, int | None]:
+    info = process_info(pid)
+    if info is None or not info.alive:
+        return False, None, None
+    return True, info.create_time, info.starttime
 
 
 class ActiveRunLease:
@@ -86,7 +96,8 @@ class ActiveRunLease:
         self.stale_timeout_s = max(self.heartbeat_interval_s * 2, float(stale_timeout_s))
         self.hostname = socket.gethostname()
         self.pid = os.getpid()
-        _, self.pid_create_time = _process_info(self.pid)
+        _, self.pid_create_time, self.pid_starttime = _process_info(self.pid)
+        self.pgid = process_group(self.pid)
         self.info: ActiveRunInfo | None = None
 
     # ------------------------------------------------------------------
@@ -176,13 +187,18 @@ class ActiveRunLease:
         fresh = (now - info.heartbeat_at) <= self.stale_timeout_s
         if info.hostname != self.hostname:
             return "active" if fresh else "stale"
-        alive, create_time = _process_info(info.pid)
-        same_process = (
-            alive
-            and create_time is not None
+        alive, create_time, starttime = _process_info(info.pid)
+        same_by_start = (
+            info.pid_starttime is not None
+            and starttime is not None
+            and info.pid_starttime == starttime
+        )
+        same_by_create = (
+            create_time is not None
             and info.pid_create_time is not None
             and abs(create_time - info.pid_create_time) < 1.0
         )
+        same_process = alive and (same_by_start or same_by_create)
         if same_process and fresh:
             return "active"
         if same_process:
@@ -197,6 +213,8 @@ class ActiveRunLease:
             pid_create_time=self.pid_create_time,
             started_at=now,
             heartbeat_at=now,
+            pgid=self.pgid,
+            pid_starttime=self.pid_starttime,
         )
         if replace:
             atomic_write_json(self.path, info.to_dict())

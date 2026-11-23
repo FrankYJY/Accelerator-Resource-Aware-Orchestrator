@@ -18,7 +18,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - Optuna TPE 使用 `constant_liar=True`，并用 `max_outstanding` 限制已 ask 未完成 trial 数，避免并发下纯类别空间重复采样。
 - 同一 study root 有 active-run 心跳检测；续跑自动标旧 RUNNING 为 FAIL。
 - 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
-- 停止支持 `orchestrator/stop`（取消）和 `orchestrator/drain`（停止生成、等队列/运行任务跑完）。
+- 停止支持 `orchestrator/stop`（取消）和 `orchestrator/drain`（停止生成、等队列/运行任务跑完）；SSH 断开后可用 `python -m orchestrator.stop --config/--root` 从任意终端停止。
 
 ## 文档
 
@@ -58,10 +58,34 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 76 passed
+python -m pytest -q          # 期望 91 passed（Windows 另有 2 个 POSIX-only skip）
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
+
+## 停止一个正在运行的实验
+
+SSH 断开后不需要找回原终端，也不要用 `ps` / `pkill -f python` 猜进程。用配置路径或实验根目录作为稳定锚点：
+
+```bash
+# 只查看将停止的进程，不杀
+python -m orchestrator.stop --config <CONFIG_PATH> --dry-run
+python -m orchestrator.stop --root <EXPERIMENT_ROOT> --dry-run
+
+# 真正停止：先 SIGTERM 核心（等价 Ctrl+C），核心退出后兜底清理试次
+python -m orchestrator.stop --config <CONFIG_PATH>
+python -m orchestrator.stop --root <EXPERIMENT_ROOT>
+
+# 只停核心和试次，保留 8010/8011 面板
+python -m orchestrator.stop --config <CONFIG_PATH> --keep-panels
+```
+
+- `--config` 与 `--root` 二选一；同时给时 `--root` 优先。
+- 默认交互确认；脚本或非交互场景加 `--yes`。
+- `--wait 30` 是核心优雅退出等待时间，超时后 SIGKILL；`--via-file` 改用 `<EXPERIMENT_ROOT>/orchestrator/stop` 文件触发（信号被屏蔽或 Windows 需要优雅退出时）。
+- 停止顺序是**核心优先**：先让核心停止生成并取消运行中任务，避免先杀试次后被调度器重拉；核心退出后仍存活的试次再按 `state.json` 的 `pid`/`pgid` 兜底清理。
+- 试次归属用**进程组**（Runner 每个试次 `start_new_session=True`），不用命令行字符串匹配；marker/state 同时记录 PID 启动时间，PID 复用会拒绝 kill。
+- 退出码：0 干净或已停止，1 参数/确认错误，2 仍有残留或不安全 marker。
 
 ## 选卡策略
 

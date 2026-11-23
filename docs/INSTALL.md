@@ -92,7 +92,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：76 passed（以当前代码为准）
+# 期望：91 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples
@@ -102,6 +102,10 @@ python -m orchestrator.run --config examples/config.example.yaml
 # 期望：<REPO_ROOT>/runs/demo/ 下出现 optuna.db、state.json、index.jsonl、
 # system.jsonl、tasks/trial-XXXXXX/.orchestrator/result.json
 # state.json 的 mode 最终为 done；active_run.json 被删除
+
+# 3b) 任意终端停止（另开终端；--dry-run 只预览）
+python -m orchestrator.stop --config examples/config.example.yaml --dry-run
+# 期望：列出 core/试次/面板，不杀；退出码 0
 
 # 4) 网格模式示例（3 组合 × 2 遍 = 6 个 trial）
 python -m orchestrator.run --config examples/config.grid.example.yaml
@@ -122,6 +126,7 @@ Windows 下如果本机有 HTTP 代理，`curl` 访问 127.0.0.1 需要 `--nopro
 - 昇腾 DCMI/npu-smi；
 - cgroup / Job Object；
 - 多机、多卡任务、环节级编排；
+- Linux `/proc/<pid>/stat` starttime + `killpg` 的真实环境停止（本机 Windows；POSIX-only 测试在 Linux 执行）；
 - Launcher `--detach`。
 
 ## 5. 移动安装

@@ -220,7 +220,9 @@ host 内存优先 PSS，PSS 不可用时回退 RSS；`summary.json` 的 `host_me
 - 两个都 null：无上限，`Ctrl+C` 一次或写 `<experiment_root>/orchestrator/stop` 强制停；写 `orchestrator/drain` 只停止生成，等队列/运行任务跑完；
 - 同一 `experiment_root` 同时只允许一个 core；启动会检测 `active_run.json`；
 - PID 活着但心跳过期默认拒绝，确认后加 `--force`；
-- `max_pending` 限制队列深度；`max_outstanding` 限制 queued + running，`null` 回退 `max_pending`；TPE 并发 ask 时用它限制未完成 trial。
+- `max_pending` 限制队列深度；`max_outstanding` 限制 queued + running，`null` 回退 `max_pending`；TPE 并发 ask 时用它限制未完成 trial；
+- SSH 断开后从任意终端停止：`python -m orchestrator.stop --config <CONFIG_PATH>` 或 `--root <EXPERIMENT_ROOT>`；先看列表加 `--dry-run`，保留面板加 `--keep-panels`；不要用 `pkill -f python`；
+- 被停止打断的试次产物是残缺的；grid 的失败/取消会算已覆盖，重试需换新 study。
 
 ## 选卡策略
 

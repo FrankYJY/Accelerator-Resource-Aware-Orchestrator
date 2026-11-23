@@ -19,7 +19,7 @@
 - 当前只有一个流水线族：同一入口/工作流、仅超参数不同的一组任务（单 study = 单超参空间）。`family` 仍作为元数据保留，为未来多族留口子。
 - 路径基准：`base_dir`（null = 配置文件目录）；相对 `experiment_root`、`source.sys_path`、task `cwd` 都以它为准；绝对路径原样。
 - 目录：`<experiment_root>/tasks/trial-XXXXXX/` 是 experiment_dir；`.orchestrator/` 是 task_dir（config/result/monitor/logs）。
-- 目标模式：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件强制停；`drain` 文件只停止生成，让队列/运行中任务跑完。
+- 目标模式：`target_trials`（study 累计）/ `increment_trials`（本次增量）最多一个非 null；两个 null = 无上限，Ctrl+C 或 stop 文件强制停；`drain` 文件只停止生成，让队列/运行中任务跑完；SSH 断开后可用 `python -m orchestrator.stop --config/--root` 从任意终端停止。
 - 续跑：同一 study root 加载已有 study，新 trial 追加；旧 RUNNING 在获得 active-run 租约后自动标 FAIL；队列/在飞任务不恢复。
 - 同一 study root 只允许一个 active dispatcher；启动检查 `active_run.json`，活跃则报错退出；PID 活着但心跳过期默认拒绝，`--force` 才接管。
 
@@ -241,11 +241,23 @@ Monitor
 - 面板启动失败（端口占用、`optuna-dashboard` 未安装）只告警，不影响 core。
 - 拆分：`--no-panels` 只跑 core；`--only-panels` 只起面板；单服务命令仍可独立使用。
 - 日志：`<experiment_root>/logs/{core,resource_panel,hpo_panel}.log`。
-- `--detach` + PID 文件 + `stop` 子命令作为后续可选；P0 用前台 supervisor。
+- `--detach` + PID 文件仍为后续可选；P0 用前台 supervisor。`python -m orchestrator.stop` 已实现，不依赖 launcher 存活。
 - launcher 只是父进程/监督者，不进入核心链路，不改变服务解耦。
 - Optuna Dashboard 注意：排队中的 trial 也显示 RUNNING；用 `trial.set_user_attr("queue_state", ...)` 标注，或接受该差异。
 - 部署：端口可配置，绑定 `0.0.0.0`，研发局域网内其他机器可访问；不做反代/鉴权。
 - SQLite 开 WAL，避免 dashboard 读被 dispatcher 写阻塞。
+
+### 8.2 停止 CLI（orchestrator.stop）
+
+- 入口：`python -m orchestrator.stop --config <yaml>` 或 `--root <experiment_root>`；只需稳定锚点，不依赖原终端/原命令行。
+- 发现顺序：`orchestrator/active_run.json`（权威 pid/pgid/starttime）→ 回退扫描 `python -m orchestrator.run` + 配置绝对路径/实验根目录 → launcher 子进程/`panels.json` launcher。
+- 安全：排除 `bash -c` 包装、stop 自身及全部祖先、其他实验；marker/state 的 PID 启动时间校验，PID 复用拒绝 kill；`--force` 只允许回退扫描，不绕过身份校验。
+- 顺序：快照后代 → SIGTERM 核心（等价 Ctrl+C）→ 等待 `--wait` → SIGKILL → 核心退出后清理剩余试次 → 面板（除非 `--keep-panels`）。核心优先，避免试次被杀后被调度器重拉。
+- 试次归属：Runner 每个试次 `start_new_session=True`，`state.json` 记录 `pid/pgid/pid_starttime/pid_create_time`；停止用 `killpg`，旧实验缺 `pgid` 时回退进程树。
+- 面板：launcher 写 `orchestrator/panels.json`（pid/starttime）；`--keep-panels` 写 `keep_panels` 标记，launcher 在 finally 中消费并保留面板。
+- `--via-file`：写 `orchestrator/stop` 作为首触发，用于信号被屏蔽或 Windows 需要核心收尾；超时仍升级 SIGKILL。
+- Windows：无进程组，`SIGTERM` 是强制终止；进程树用 psutil，优雅停止优先 `--via-file`。
+- `--detach`/PID 文件仍不做；stop CLI 不依赖它。
 
 ## 9. 待定
 

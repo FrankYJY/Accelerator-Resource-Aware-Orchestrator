@@ -27,6 +27,10 @@
 | 任务一直等到结束才启动 / 资源被永久占用 | `scheduler.reservations` | 检查预约是否在 finalize 释放、是否 overcommitted；见 §2.25 |
 | 任务放得进但整机响应慢 / 吞吐下降 | `scheduler.max_running`、`running_by_device` | 并发过高；设置全局/每卡上限；见 §2.26 |
 | TPE 反复给出相同配置 / 重复率高 | `state.json` 的 `max_outstanding`；study 的 trial 参数 | 未完成 trial 过多；`constant_liar` 是否生效；见 §2.27 |
+| `orchestrator.stop` 说已停止但 GPU 仍忙 | `state.json`、`active_run.json`、`panels.json` | marker 缺失/PID 复用/容器可见性；见 §2.28 |
+| `orchestrator.stop` 报 `refusing to kill` / identity mismatch | `active_run.json` 的 pid/starttime | PID 已被复用；确认后用 `--force` 扫描；见 §2.28 |
+| `orchestrator.stop` 后仍有残留进程 | `--dry-run` 输出、退出码 2 | 权限不足/不可中断状态/状态文件过期；见 §2.28 |
+| `--keep-panels` 后面板还是退出 | `keep_panels`、`panels.json`、launcher 是否为新版本 | 旧 launcher 不识别标记；升级或用 stop 重启面板；见 §2.28 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -363,6 +367,35 @@ GROUP BY state;
 ```
 
 `state='COMPLETE'` 的 `distinct_configs` 应接近 `trials`；如果 `COMPLETE` 重复率长期偏高，先降低 `max_outstanding`，再检查搜索空间是否有足够多的有效组合。`RUNNING` 行也会计入，这是正常的：在飞 trial 尚未完成。
+
+### 2.28 `orchestrator.stop` 停止失败 / 残留 / 误杀风险
+
+先跑只读预览：
+
+```bash
+python -m orchestrator.stop --config <CONFIG_PATH> --dry-run
+python -m orchestrator.stop --root <EXPERIMENT_ROOT> --dry-run
+```
+
+它按以下顺序找核心：
+
+1. `<root>/orchestrator/active_run.json`（权威来源，含 pid/pgid/starttime）；
+2. 回退扫描 `/proc`（Linux）或 psutil 进程表（Windows/macOS）中 `python -m orchestrator.run`，并要求 argv 含配置绝对路径或实验根目录；
+3. 若只找到 launcher，则从 launcher 的子进程和 `panels.json` 的 launcher 字段继续找核心。
+
+排除：`bash -c '... orchestrator.run ...'` 包装 shell、`orchestrator.stop` 自身、stop 的全部祖先进程、其他实验根目录。
+
+常见问题：
+
+- **marker 指向的 PID 还活着但 starttime 不匹配**：说明 PID 已被复用。工具会拒绝 kill 并提示 `--force`；先确认 marker 确实是旧的（看 `state.json`/`core.log`），再在确认没有其他核心时用 `--force` 回退扫描。`--force` 只允许扫描，不会绕过身份校验去杀复用 PID。
+- **说已停止但 GPU 仍忙**：检查 `state.json.running` 的 pid/pgid 是否还有对应进程，`active_run.json`/`panels.json` 是否残留，容器内 PID namespace 是否让宿主看不到进程；必要时在容器内执行 stop，或按 `state.json` 的命令人工确认。
+- **核心退出后试次仍在**：工具会先快照核心后代，再按 `state.json` 的 `pid`/`pgid` 和进程树兜底清理；旧实验没有 `pgid` 时走进程树/命令行校验。若仍残留，检查权限、进程是否处于不可中断状态、是否被别的 supervisor 拉起。
+- **`--keep-panels` 后面板消失**：确认 `panels.json` 和 `keep_panels` 是否存在，launcher 是否为新版本（旧 launcher 不认识 `keep_panels`）；可先用 `orchestrator.stop --root ... --keep-panels` 停止核心，再单独重启面板。面板是只读的，重启不影响实验数据。
+- **`--via-file` 也不退出**：看 `core.log` 是否还在推进、`state.json.mode` 是否 `stopping`；核心卡在不可中断状态或严重 bug 时，只能按 §2.16 的方式终止进程树，并注意 active-run marker 残留。
+- **Windows**：`SIGTERM` 在 Windows 上是强制终止而非 Python 信号；需要核心自己收尾时用 `--via-file`。此时 active-run marker 可能残留，下次启动用 `--force`（先确认没有核心在跑）。
+- **退出码**：0 = 干净/已停止；1 = 参数或交互确认失败；2 = 仍有残留进程或 marker unsafe。脚本应先看 `--dry-run` 和退出码。
+
+不要用 `pkill -f python`、`killall python` 或按脚本名全局匹配；同一机器可能有别人的实验。停止后若 `active_run.json` 残留，工具只提示，不自动删除，避免掩盖真实存活的核心。
 
 ## 3. 什么时候停下来升级问题
 

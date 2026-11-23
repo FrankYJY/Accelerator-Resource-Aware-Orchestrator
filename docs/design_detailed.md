@@ -242,6 +242,22 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - 监控、任务目录、资源面板不变；旧 optuna 模式不受影响。
 - 限制：grid 参数不能是 list/dict；条件参数用显式组合列表表达。
 
+### 4.8 任意终端停止（orchestrator.stop）
+
+背景：用户通过 SSH 启动后断开终端，核心和试次仍在后台；手工 `ps`/`pkill` 容易误杀同机别人的实验。`run.py` 已把 SIGINT/SIGTERM 接到同一个优雅停止处理器，缺的是不依赖原终端的入口。
+
+- 锚点：`--config <yaml>` 或 `--root <experiment_root>`；两者都给时 root 优先。配置的 `experiment_root` 相对配置文件目录解析，与 run/launch 一致。
+- 发现优先级：`orchestrator/active_run.json`（权威 pid/pgid/starttime）→ `/proc`/psutil 扫描 `python -m orchestrator.run`，且 argv 含配置绝对路径或实验根目录 → launcher 子进程/`panels.json` launcher。排除 `bash -c` 包装、`orchestrator.stop` 自身及其全部祖先、其他实验根目录。
+- PID 复用：marker/state 记录 `/proc/<pid>/stat` 第 22 字段 starttime（Linux）或 psutil create_time（Windows）。kill 前重新校验；不匹配时拒绝并提示 `--force`，`--force` 只允许回退扫描，不绕过校验。
+- 停止顺序：快照核心后代 → SIGTERM 核心（等价 Ctrl+C）→ 等 `--wait` → SIGKILL → 核心退出后清理剩余试次 → 面板（除非 `--keep-panels`）。核心优先，避免试次被杀后被调度器重拉。
+- 试次归属：Runner 每个试次 `start_new_session=True`（已有），`state.json` 的 running 记录增加 `pid/pgid/pid_starttime/pid_create_time`；停止时 `killpg(pgid)`，旧实验无 pgid 时回退进程树。**不使用项目侧参数名/命令行字符串匹配**：`--output_root_path`、`ORCH_EXPERIMENT_DIR` 等都是项目约定，改名即失效；进程组/进程树由内核维护。
+- 面板：launcher 把 panel pid/starttime 写入 `orchestrator/panels.json`；`--keep-panels` 写临时 `keep_panels` 标记，launcher 在 finally 中消费并跳过面板终止。面板是只读的，可独立重启。
+- `--via-file`：写 `orchestrator/stop` 作为首触发；用于信号被屏蔽、容器/Windows 需要核心自己收尾的场景。超时仍升级 SIGKILL。
+- Windows：没有进程组；`SIGTERM` 是强制终止而非 Python 信号。进程树用 psutil，优雅停止优先 `--via-file`，文档明确标注差异。
+- 停止产物：被中断试次的 `result.json`/日志/中间文件可能残缺，不能作为有效结果；grid 的 FAIL/PRUNED/CANCELLED 都算已覆盖，重试需换新的 study.name + storage + experiment_root。
+- 幂等：无进程时返回 0 并提示已停止；`active_run.json` 残留只提示，不自动删除，避免掩盖真实存活的核心。
+- `--detach`/PID 文件仍不做；stop CLI 不依赖 launcher 是否存活。
+
 ## 5. Predictor
 
 - 历史按 `family + config_hash` 索引；记录成功/失败、观测峰值、删失下界、估计值、时长。
@@ -360,8 +376,10 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - 活跃检测：另一个 dispatcher 正在写同一 study root 时直接报错退出；stale 租约接管；`--force` 用于 PID 活着但心跳过期的场景。
 - 单服务：资源面板、HPO 面板各自命令，可独立启动。
 - 一键启动器：`python -m orchestrator.launch --config <exp>`；顺序 core → 就绪 → 面板；前台 supervisor；Ctrl+C 先停面板再停 core；core 退出则停面板；面板失败只告警；日志写 `<root>/logs/`。
+- launcher 启动成功后打印停止提示（config/root 两条命令、`--dry-run`），`--help` epilog 同样列出；launcher 被 SSH 断开或强杀时，core/面板因独立 session 仍可存活，可用 `orchestrator.stop` 定位。
 - `--no-panels` / `--only-panels` 拆分；`--detach` + PID 文件后续可选。
 - 为什么 launcher 不放进 core：保持可选、解耦；core 不被面板拖死。
+- 生命周期入口：`orchestrator.stop` 不依赖 launcher，直接停 core/trials/panels；`--keep-panels` 通过 `keep_panels` 标记让 launcher 跳过面板终止。
 
 ## 11. 跨平台
 
@@ -408,7 +426,7 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 7. **可行性反馈**：把 skip/fail 原因作为 constrained HPO 的约束（Optuna `constraints_func` 或自定义 sampler），先不污染目标。
 8. **重试策略**：失败任务“单独占卡重试一次”；当前未定。
 9. **面板增强**：告警、历史对比、认证（如未来离开局域网）。
-10. **Launcher `--detach`**：后台运行 + PID 文件 + `stop`。
+10. **Launcher `--detach`**：后台运行 + PID 文件；`orchestrator.stop` 已实现，不依赖 detach。
 11. **多流水线族**：多 study / 多 source；K 按族分配。
 
 ## 14. 待定问题
@@ -430,10 +448,12 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - `orchestrator/predictor`：配置/族历史、分位数、host/vram measured 标记、失败删失下界。
 - `orchestrator/sources/optuna_source.py`：单 dispatcher ask/tell、SQLite WAL、trial user attrs、累计 baseline、旧 RUNNING 标 FAIL。
 - `orchestrator/sources/grid_source.py`：固定网格 × replicates、study 记录、续跑覆盖检测、ramp/可选冷启动调度。
-- `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`。
+- `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`；marker 记录 pid/pgid/pid_starttime/pid_create_time。
+- `orchestrator/processes.py`：跨平台进程表、/proc starttime、进程组/后代、Python `-m` 命令匹配。
+- `orchestrator/stop.py`：任意终端停止 CLI；marker 优先 + 回退扫描、PID 复用校验、自保护、核心优先、试次进程组、面板 marker/keep。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、76 个单元/集成/配置测试。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、91 个通过测试（Windows 另有 2 个 POSIX-only skip）。
 
 尚未在真实硬件验证：
 
