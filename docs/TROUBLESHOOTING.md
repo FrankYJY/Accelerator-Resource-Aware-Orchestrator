@@ -31,6 +31,9 @@
 | `orchestrator.stop` 报 `refusing to kill` / identity mismatch | `active_run.json` 的 pid/starttime | PID 已被复用；确认后用 `--force` 扫描；见 §2.28 |
 | `orchestrator.stop` 后仍有残留进程 | `--dry-run` 输出、退出码 2 | 权限不足/不可中断状态/状态文件过期；见 §2.28 |
 | `--keep-panels` 后面板还是退出 | `keep_panels`、`panels.json`、launcher 是否为新版本 | 旧 launcher 不识别标记；升级或用 stop 重启面板；见 §2.28 |
+| `device_indices` 启动报 NVML/索引不可用 | `core.log`、`nvidia-smi -L` | `monitor.enable_gpu=false`、驱动/NVML 不可用、索引越界；见 §2.29 |
+| `devices` 与 `device_indices` 同时配置 | 配置校验错误 | 两者互斥，只留一个；见 §2.29 |
+| 只配置了部分卡但任务仍用别的卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | Runner 只注入选定 UUID；任务内部不要重设；见 §2.29 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -396,6 +399,20 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT> --dry-run
 - **退出码**：0 = 干净/已停止；1 = 参数或交互确认失败；2 = 仍有残留进程或 marker unsafe。脚本应先看 `--dry-run` 和退出码。
 
 不要用 `pkill -f python`、`killall python` 或按脚本名全局匹配；同一机器可能有别人的实验。停止后若 `active_run.json` 残留，工具只提示，不自动删除，避免掩盖真实存活的核心。
+
+### 2.29 `device_indices` 启动失败 / 选卡不符
+
+`device_indices` 是 CUDA 便捷配置：启动时通过 NVML 把物理索引解析成 UUID 和总显存，只把这些设备交给调度器。
+
+常见问题：
+
+- **`devices and device_indices are mutually exclusive`**：两者只能留一个。需要手写 UUID/容量/名称时用 `devices`；只想写索引时用 `device_indices`。
+- **`device_indices requires NVML/GPU availability`**：`monitor.enable_gpu` 为 false、驱动/NVML 不可用，或当前进程在看不到 GPU 的容器里。改成 `monitor.enable_gpu: true`、在能看到 GPU 的环境启动，或改用 `devices` 手写配置。
+- **`device_indices contains unavailable GPU index(es)`**：索引越界或 NVML 可见卡数变化。先跑 `nvidia-smi -L` / `nvidia-smi --query-gpu=index,uuid --format=csv`，确认物理索引；容器里以容器内 NVML 视图为准。
+- **任务看到了别的卡**：Runner 只注入选定卡的 `CUDA_VISIBLE_DEVICES=<UUID>`；任务内部不要再覆盖该 env，也不要用物理卡号。任务内应只看到一张卡（`cuda:0`）。
+- **配置改了没生效**：配置只在 core 启动时读取；修改 `device_indices` 后重启 core。运行中的任务不会被迁移。
+- **监控看到全部卡**：`resource_monitor/system.jsonl` 可能仍记录整机所有 NVML 卡（监控用途）；调度和 `state.json.system.devices` 只使用配置子集。
+- **索引写错不会自动回退到全部卡**：启动直接报错，这是为了避免“以为只用了 4 张，实际用了全部”的事故。
 
 ## 3. 什么时候停下来升级问题
 

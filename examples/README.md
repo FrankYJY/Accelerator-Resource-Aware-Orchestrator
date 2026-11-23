@@ -236,6 +236,8 @@ host 内存优先 PSS，PSS 不可用时回退 RSS；`summary.json` 的 `host_me
 
 `scheduler.vram_reserve_mib` 是每卡固定外部显存余量；host 外部余量用 `host_mem.reserve`。`scheduler.max_running` / `max_running_per_device` 可限制全局/每卡同时运行任务数，null = 不限。
 
+只使用部分物理 GPU 时用 `device_indices: [0, 1, 2, 5]`（NVML 启动时解析 UUID/显存；与 `devices` 互斥，索引错误启动即报错）。
+
 ## 流水线设计约束
 
 MUST（不满足会导致结果不可信/监控失效/互相污染）：

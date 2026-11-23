@@ -99,6 +99,19 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - sampler 默认启用 `constant_liar=True`（RUNNING trial 以虚拟目标参与建模）。`core.log` 出现 `does not support constant_liar` 说明 Optuna 版本过旧，只能依赖 `max_outstanding` 限制重复。
 - 纯类别空间仍可能产生重复配置；重复率检查与 SQL 见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.27。
 
+### 2.8 只使用部分卡
+
+默认 `devices: null` 使用所有检测到的卡。只使用部分物理 GPU：
+
+```yaml
+device_indices: [0, 1, 2, 5]
+```
+
+- 启动时通过 NVML 解析 UUID 和总显存；`monitor.enable_gpu` 必须可用，索引不存在会启动报错。
+- 与 `devices` 互斥；`devices` 用于手写 UUID/容量/名称的场景。
+- 只有列表中的卡参与准入、放置、每卡并发上限和 reservation；任务内部只看到一张卡，编号 `cuda:0`。
+- 修改后需重启 core；运行中的实验不热加载配置。
+
 ## 3. 健康检查
 
 建议每次查看：

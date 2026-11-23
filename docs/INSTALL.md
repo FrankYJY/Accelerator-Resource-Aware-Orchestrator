@@ -68,6 +68,8 @@ Optuna/TPE 至少修改：
 - `scheduler.placement_policy`：`least_loaded`（默认）/ `best_fit` / `first_fit` / `round_robin` / `by_utilization`；
 - `scheduler.vram_reserve_mib`：每卡固定外部显存余量；`host_mem.reserve` 是 host 外部/保留余量；
 - `scheduler.max_running` / `max_running_per_device`：全局/每卡并发上限；null = 不限；
+- `device_indices`：只使用部分物理 GPU，例如 `[0, 1, 2, 5]`；启动时用 NVML 解析 UUID/总显存，需要 GPU 监控可用。与 `devices` 互斥；
+- `devices`：手写设备列表（UUID/容量/名称），适合非默认设备或需要覆盖属性；null = 自动检测全部；
 - `max_pending` / `max_outstanding`：队列深度 / queued + running 总数上限；`max_outstanding: null` 时回退为 `max_pending`，也会成为实际在飞任务上限。TPE 并发 ask 时用它限制未完成 trial，避免重复采样；
 - `monitor.pid_probe`：启动前 PID 精确归因探针；`python` 需能 import torch 并初始化 CUDA；不可用时自动回退；
 - `target_trials`（study 累计）/ `increment_trials`（本次增量），最多一个非 null；两个 null = 无上限；
@@ -92,7 +94,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：91 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
+# 期望：107 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples

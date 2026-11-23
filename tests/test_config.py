@@ -28,6 +28,8 @@ def test_yaml_example_loads_and_validates() -> None:
     assert cfg.scheduler.max_running_per_device is None
     assert cfg.max_pending == 2
     assert cfg.max_outstanding is None
+    assert cfg.devices is None
+    assert cfg.device_indices is None
     assert cfg.monitor.pid_probe.enabled is True
     assert cfg.monitor.pid_probe.attempts == 3
     assert cfg.monitor.pid_probe.required_matches == 2
@@ -51,6 +53,8 @@ def test_grid_yaml_example_loads_and_validates() -> None:
     assert cfg.scheduler.max_running_per_device is None
     assert cfg.max_pending == 4
     assert cfg.max_outstanding is None
+    assert cfg.devices is None
+    assert cfg.device_indices is None
     assert cfg.monitor.pid_probe.enabled is True
     assert cfg.target_trials is None
     assert cfg.increment_trials is None
@@ -104,6 +108,50 @@ def test_invalid_max_outstanding(tmp_path: Path) -> None:
     cfg = OrchestratorConfig(experiment_root=tmp_path, max_outstanding=0)
     with pytest.raises(ValueError, match="max_outstanding"):
         cfg.validate()
+
+
+def test_device_indices_valid(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(experiment_root=tmp_path, device_indices=[0, 1, 2, 5])
+    cfg.validate()
+    assert cfg.device_indices == [0, 1, 2, 5]
+
+
+@pytest.mark.parametrize(
+    ("indices", "match"),
+    [
+        ([], "non-empty"),
+        ([-1], ">= 0"),
+        ([0, 0], "duplicate"),
+        ([True], "non-negative integer"),
+        (["1"], "non-negative integer"),
+        (1, "non-empty list"),
+    ],
+)
+def test_invalid_device_indices(tmp_path: Path, indices, match: str) -> None:
+    cfg = OrchestratorConfig(experiment_root=tmp_path, device_indices=indices)
+    with pytest.raises(ValueError, match=match):
+        cfg.validate()
+
+
+def test_devices_and_device_indices_are_mutually_exclusive(tmp_path: Path) -> None:
+    cfg = OrchestratorConfig(
+        experiment_root=tmp_path,
+        devices=[{"device_id": "0"}],
+        device_indices=[0],
+    )
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        cfg.validate()
+
+
+def test_device_indices_load_from_yaml(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "experiment_root: runs/x\n"
+        "device_indices: [0, 2, 5]\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path)
+    assert cfg.device_indices == [0, 2, 5]
 
 
 def test_invalid_config_format(tmp_path: Path) -> None:

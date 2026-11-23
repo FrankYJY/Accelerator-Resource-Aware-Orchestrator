@@ -173,6 +173,10 @@ state_write_interval_s: 1.0
 #     kind: cuda
 #     env_var: CUDA_VISIBLE_DEVICES
 devices: null
+# 只使用部分物理 GPU 时的便捷写法：只写索引，启动时通过 NVML 解析 UUID 和总显存。
+# 与 devices 互斥；不能空列表/重复索引；需要 monitor.enable_gpu=true 且 NVML 可用。
+# 例：device_indices: [0, 1, 2, 5]
+device_indices: null
 
 dashboard:
   # 是否启动可视化面板（launcher 读取）。

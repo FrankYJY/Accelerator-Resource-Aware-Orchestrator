@@ -88,6 +88,8 @@ Monitor
 
 ### 3.4 选卡策略
 
+- 卡集合由 `devices` 或 `device_indices` 决定：`null` 自动检测全部；`device_indices: [0,1,2,5]` 启动时通过 NVML 解析 UUID/总显存，只对这些卡做准入和放置；`devices` 用于手写 UUID/容量/名称；两者互斥。
+- 显式选择时索引错误或 NVML 不可用会启动失败，不静默回退到全部卡。
 - `scheduler.placement_policy` 控制“已经放得下的卡中选哪张”，不改变 `can_place_now` 的显存/host 余量判断。
 - `least_loaded`（默认）：选剩余显存最大的卡；`free_now` 以实测 NVML used 为下限，并预留运行中任务估计，估算偏小或为 unknown 时也能把任务摊开。
 - `best_fit`：选剩余显存最小但放得下的卡，紧打包。

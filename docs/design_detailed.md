@@ -149,6 +149,8 @@ host 内存：
 - 其他卡仍可回填，保留吞吐；
 - host 内存是全局资源，必须和显存一起进不变量。
 
+候选卡集合本身由 `devices` / `device_indices` 决定：`null` 自动检测全部；`device_indices: [0,1,2,5]` 在 core 启动时通过 NVML 解析物理索引为 UUID 和总显存，只把这些 DeviceInfo 交给 AdmissionController；`devices` 是手写 UUID/容量/名称的完整形式，两者互斥。显式选择时索引越界、重复或 NVML 不可用会启动失败，不静默回退到全部卡。使用 UUID 而不是裸索引，是为了让 `CUDA_VISIBLE_DEVICES`、NVML 实时 used 查询和 admission 的 device_id 匹配使用同一个稳定标识。
+
 选卡策略（`scheduler.placement_policy`）只作用于“已经通过准入的卡”：
 
 - `least_loaded`（默认）：按 `F_now(d)` 选最大剩余显存；`F_now` 以实测 used 为下限并预留运行中任务估计，避免估算偏小或 unknown 时持续挤满一张卡；
@@ -453,7 +455,7 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - `orchestrator/stop.py`：任意终端停止 CLI；marker 优先 + 回退扫描、PID 复用校验、自保护、核心优先、试次进程组、面板 marker/keep。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、91 个通过测试（Windows 另有 2 个 POSIX-only skip）。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、107 个通过测试（Windows 另有 2 个 POSIX-only skip）。
 
 尚未在真实硬件验证：
 

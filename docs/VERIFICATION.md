@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 91 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
+| `python -m pytest -q` | 107 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -63,6 +63,16 @@
 | `test_concurrent_asks_keep_categorical_space_diverse` | 通过；21 个已完成 + 35 次并发 ask 的纯类别空间回放，56 个 trial 中 52–53 个不同配置（验收线 ≥30）；`constant_liar=False` 对照实测 29/56 |
 | `test_ask_and_tell`（constant_liar 断言） | 通过；`study.sampler._constant_liar is True` |
 | `test_config.py` 的 `max_outstanding` 默认/非法值 | 通过；默认 null；`max_outstanding=0` 校验失败 |
+| `test_device_indices_valid` / `test_device_indices_load_from_yaml` | 通过；`[0,1,2,5]` 校验和 YAML 解析正确 |
+| `test_invalid_device_indices` | 通过；空列表、负数、重复、bool、字符串、非 list 均校验失败 |
+| `test_devices_and_device_indices_are_mutually_exclusive` | 通过；同时配置时报错 |
+| `test_list_devices_still_lists_all_devices` | 通过（fake NVML）；重构后 `list_devices` 仍按物理索引返回全部设备 |
+| `test_devices_by_indices_returns_real_uuids_in_requested_order` | 通过（fake NVML）；按 `[0,2,5]` 返回对应 UUID/总显存，顺序保持 |
+| `test_devices_by_indices_rejects_bad_inputs` | 通过；越界、重复、空列表报错并列出可见索引 |
+| `test_devices_by_indices_requires_nvml` | 通过；NVML 不可用时明确报错 |
+| `test_build_devices_uses_device_indices` | 通过；`run.build_devices` 走 `devices_by_indices`，不自动探测全部卡 |
+| `test_build_devices_fails_if_nvml_unavailable` | 通过；NVML 不可用时启动报错，不静默回退 |
+| `test_build_devices_without_selection_still_auto_detects` | 通过；未配置 devices/device_indices 时保持原自动探测行为 |
 | TPE 并发全栈验收（临时 categorical adapter + `fake_task`） | 56 个 trial 全部 COMPLETE；51 个不同配置，distinct/completed=0.911（验收线 ≥0.9）；`max_pending=4`、`max_outstanding=8`、`max_running=4`；临时目录运行，未提交该配置 |
 | `test_scan_excludes_bash_wrapper_and_self` | 通过；只命中 `python -m orchestrator.run`；`bash -c '...'` 包装和 stop 自身被排除 |
 | `test_process_info_has_starttime_and_pgid` | Windows skip（POSIX-only）；Linux 上用 `/proc/<pid>/stat` 验证 starttime/pgid |
@@ -155,6 +165,7 @@ Stopped.
 - 30~40 条并发流水线、长时间稳定性、共享宿主外部占用波动。
 - `orchestrator.stop` 的 Linux 真实环境验收：`/proc/<pid>/stat` starttime、`killpg` 试次进程组、`bash -c` 包装排除、祖先自保护；本机 Windows 只能跑 psutil/进程树路径，POSIX-only 测试在 Linux 执行，尚未在真实 Linux 容器验证。
 - 真实 GPU 环境 `orchestrator.stop --dry-run` / 实际停止 / `nvidia-smi` 前后对比；本机无 GPU，无法提供该记录。执行方式：停止前后各跑一次 `nvidia-smi`，确认目标 core/trial PID 消失且其他实验 PID/显存不受影响。
+- 真实 NVML 上的 `device_indices: [0,1,2,5]` 解析（物理索引→UUID/总显存、`CUDA_VISIBLE_DEVICES` 生效、`state.json.system.devices` 只含 4 张卡）；当前用 fake NVML 单元测试覆盖逻辑，本机无 GPU，未跑实卡。
 - 容器 PID namespace 隔离下 stop 的可见性（容器内 PID 与宿主不同；stop 应在容器内运行或使用宿主可见 PID）。
 - 真实生产 study 的 TPE 重复率统计（验收目标：小规模真实运行 distinct/completed ≥ 0.9，COMPLETE 重复率 ≤ 10%）；synthetic 纯类别空间的离线回放（21 个完成 + 35 次并发 ask，52–53/56 distinct）和全栈 56-trial 运行（0.911）已通过，但不等于生产搜索空间。统计 SQL 见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) §2.27。
 - 浏览器端资源面板的视觉/交互检查（只验证了 HTTP 与 JS 语法）。

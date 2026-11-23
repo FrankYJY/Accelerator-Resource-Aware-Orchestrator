@@ -256,6 +256,7 @@ if torch.cuda.is_available():
 - `scheduler.placement_policy`（见下）
 - `scheduler.vram_reserve_mib`（每卡固定外部显存余量）
 - `scheduler.max_running` / `scheduler.max_running_per_device`（全局/每卡并发上限；null = 不限）
+- `device_indices`（只使用部分物理 GPU，如 `[0, 1, 2, 5]`；启动时用 NVML 解析 UUID/总显存；与 `devices` 互斥）
 - `max_pending` / `max_outstanding`（队列深度 / queued + running 总数；见下）
 - `monitor.pid_probe`（PID 精确归因探针；见 §2.4.1）
 - `host_mem`（host 外部/保留余量；按机器校准）

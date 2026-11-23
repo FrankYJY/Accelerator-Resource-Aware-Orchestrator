@@ -82,6 +82,9 @@ max_outstanding: null
 min_start_interval_s: 0.0
 state_write_interval_s: 1.0
 devices: null
+# 只使用部分物理 GPU 时可写索引（NVML 启动时解析 UUID/显存）；与 devices 互斥。
+# 例：device_indices: [0, 1, 2, 5]
+device_indices: null
 
 dashboard:
   enabled: true

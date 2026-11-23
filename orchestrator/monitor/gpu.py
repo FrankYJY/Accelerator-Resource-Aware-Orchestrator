@@ -78,43 +78,69 @@ class GpuBackend:
         return None
 
     # ------------------------------------------------------------------
+    def _device_info(self, idx: int) -> DeviceInfo:
+        nvml = self._nvml
+        handle = self._handles[idx]
+        try:
+            name_raw = nvml.nvmlDeviceGetName(handle)
+            name = name_raw.decode("utf-8") if isinstance(name_raw, bytes) else str(name_raw)
+        except Exception:
+            name = f"GPU {idx}"
+        total = used = 0
+        util = None
+        try:
+            mem = nvml.nvmlDeviceGetMemoryInfo(handle)
+            total, used = int(mem.total), int(mem.used)
+        except Exception:
+            pass
+        try:
+            rates = nvml.nvmlDeviceGetUtilizationRates(handle)
+            util = float(rates.gpu)
+        except Exception:
+            pass
+        return DeviceInfo(
+            device_id=self._uuids[idx] if idx < len(self._uuids) else str(idx),
+            index=idx,
+            name=name,
+            total_vram_bytes=total,
+            used_vram_bytes=used,
+            kind="cuda",
+            env_var="CUDA_VISIBLE_DEVICES",
+            utilization=util,
+        )
+
     def list_devices(self) -> list[DeviceInfo]:
         with self._lock:
             if not self.available or self._nvml is None:
                 return []
-            nvml = self._nvml
-            devices: list[DeviceInfo] = []
-            for idx, handle in enumerate(self._handles):
-                try:
-                    name_raw = nvml.nvmlDeviceGetName(handle)
-                    name = name_raw.decode("utf-8") if isinstance(name_raw, bytes) else str(name_raw)
-                except Exception:
-                    name = f"GPU {idx}"
-                total = used = 0
-                util = None
-                try:
-                    mem = nvml.nvmlDeviceGetMemoryInfo(handle)
-                    total, used = int(mem.total), int(mem.used)
-                except Exception:
-                    pass
-                try:
-                    rates = nvml.nvmlDeviceGetUtilizationRates(handle)
-                    util = float(rates.gpu)
-                except Exception:
-                    pass
-                devices.append(
-                    DeviceInfo(
-                        device_id=self._uuids[idx] if idx < len(self._uuids) else str(idx),
-                        index=idx,
-                        name=name,
-                        total_vram_bytes=total,
-                        used_vram_bytes=used,
-                        kind="cuda",
-                        env_var="CUDA_VISIBLE_DEVICES",
-                        utilization=util,
-                    )
+            return [self._device_info(idx) for idx in range(len(self._handles))]
+
+    def devices_by_indices(self, indices: list[int]) -> list[DeviceInfo]:
+        """Resolve selected physical GPU indices through NVML.
+
+        Unlike an index string in ``devices[].device_id``, these DeviceInfo
+        objects carry the real UUID, so admission can match live NVML usage
+        and ``CUDA_VISIBLE_DEVICES`` gets a stable identifier.
+        """
+        with self._lock:
+            if not self.available or self._nvml is None:
+                raise RuntimeError(
+                    "device_indices requires NVML/GPU availability; "
+                    "set monitor.enable_gpu=true and run on a CUDA host"
                 )
-            return devices
+            if not indices:
+                raise RuntimeError("device_indices must not be empty")
+            if len(set(indices)) != len(indices):
+                raise RuntimeError("device_indices contains duplicates")
+            count = len(self._handles)
+            bad = [idx for idx in indices if idx < 0 or idx >= count]
+            if bad:
+                available = ", ".join(str(i) for i in range(count)) or "none"
+                raise RuntimeError(
+                    f"device_indices contains unavailable GPU index(es) {bad}; "
+                    f"visible NVML indices: {available}"
+                )
+            return [self._device_info(idx) for idx in indices]
 
     def device_stats(self) -> list[dict[str, Any]]:
         return [d.to_dict() for d in self.list_devices()]

@@ -18,6 +18,13 @@ from .types import DeviceInfo
 
 
 def build_devices(config, gpu: GpuBackend) -> list[DeviceInfo]:
+    if config.device_indices is not None:
+        try:
+            return gpu.devices_by_indices(config.device_indices)
+        except Exception as exc:
+            raise SystemExit(
+                f"could not resolve device_indices={config.device_indices}: {exc}"
+            ) from exc
     if config.devices:
         devices: list[DeviceInfo] = []
         for item in config.devices:

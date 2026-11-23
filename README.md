@@ -58,7 +58,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 91 passed（Windows 另有 2 个 POSIX-only skip）
+python -m pytest -q          # 期望 107 passed（Windows 另有 2 个 POSIX-only skip）
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -86,6 +86,20 @@ python -m orchestrator.stop --config <CONFIG_PATH> --keep-panels
 - 停止顺序是**核心优先**：先让核心停止生成并取消运行中任务，避免先杀试次后被调度器重拉；核心退出后仍存活的试次再按 `state.json` 的 `pid`/`pgid` 兜底清理。
 - 试次归属用**进程组**（Runner 每个试次 `start_new_session=True`），不用命令行字符串匹配；marker/state 同时记录 PID 启动时间，PID 复用会拒绝 kill。
 - 退出码：0 干净或已停止，1 参数/确认错误，2 仍有残留或不安全 marker。
+
+## 只使用部分卡
+
+`devices: null` 时自动使用所有检测到的卡。只使用部分物理 GPU 时，用 `device_indices`（推荐，启动时通过 NVML 解析 UUID 和总显存）：
+
+```yaml
+device_indices: [0, 1, 2, 5]
+```
+
+- 与 `devices` 互斥；不能空列表或重复索引；需要 `monitor.enable_gpu=true` 且 NVML 可用，否则启动直接报错。
+- 只对列出的卡做准入、放置、`max_running_per_device` 和 reservation。
+- `device_id` 会解析成 GPU UUID，Runner 写入 `CUDA_VISIBLE_DEVICES`；任务内部只看到一张卡，编号是 `cuda:0`。
+- 手写 `devices` 列表仍可用，适合需要自定义 `device_id`/容量/名称的场景；两者不要同时配置。
+- 索引写错或 NVML 不可用会在启动时报错，不会静默回退到全部卡。
 
 ## 选卡策略
 

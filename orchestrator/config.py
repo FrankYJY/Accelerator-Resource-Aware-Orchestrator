@@ -148,6 +148,9 @@ class OrchestratorConfig:
     min_start_interval_s: float = 0.0
     state_write_interval_s: float = 2.0
     devices: list[dict[str, Any]] | None = None
+    # Convenience for CUDA: select physical GPU indices and resolve UUIDs /
+    # memory at startup through NVML. Mutually exclusive with `devices`.
+    device_indices: list[int] | None = None
 
     # ------------------------------------------------------------------
     @property
@@ -300,6 +303,32 @@ class OrchestratorConfig:
                     raise ValueError(f"devices[{idx}].kind must be cuda, npu or cpu")
                 if int(item.get("total_vram_bytes", 0) or 0) < 0:
                     raise ValueError(f"devices[{idx}].total_vram_bytes must be >= 0")
+        if self.device_indices is not None:
+            if self.devices is not None:
+                raise ValueError(
+                    "devices and device_indices are mutually exclusive; "
+                    "use one of them"
+                )
+            if not isinstance(self.device_indices, list) or not self.device_indices:
+                raise ValueError(
+                    "device_indices must be a non-empty list of unique "
+                    "non-negative integers"
+                )
+            seen: set[int] = set()
+            for idx, value in enumerate(self.device_indices):
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValueError(
+                        f"device_indices[{idx}] must be a non-negative integer"
+                    )
+                if value < 0:
+                    raise ValueError(
+                        f"device_indices[{idx}] must be >= 0"
+                    )
+                if value in seen:
+                    raise ValueError(
+                        f"device_indices contains duplicate index {value}"
+                    )
+                seen.add(value)
 
 
 def host_mem_reserve_bytes(total_bytes: int, cfg: HostMemConfig) -> int:
@@ -500,6 +529,7 @@ def load_config(path: str | Path) -> OrchestratorConfig:
         min_start_interval_s=float(data.get("min_start_interval_s", 0.0)),
         state_write_interval_s=float(data.get("state_write_interval_s", 2.0)),
         devices=data.get("devices"),
+        device_indices=data.get("device_indices"),
     )
     cfg.validate()
     return cfg
