@@ -144,7 +144,7 @@ def _write_panels_marker(
     )
 
 
-def _print_stop_hint(
+def _print_control_hint(
     config: OrchestratorConfig,
     config_path: Path,
     *,
@@ -174,6 +174,11 @@ def _print_stop_hint(
             f"  python -m orchestrator.stop --config {config_path}",
             f"  python -m orchestrator.stop --root {config.experiment_root}",
             "先看状态(不杀): 加 --dry-run",
+            "",
+            "暂停 / 继续（不杀运行中任务, 只停止生成和启动新任务）:",
+            f"  python -m orchestrator.pause --config {config_path}",
+            f"  python -m orchestrator.pause --config {config_path} --status",
+            f"  python -m orchestrator.pause --config {config_path} --resume",
             "─" * 60,
             "",
         ]
@@ -181,19 +186,24 @@ def _print_stop_hint(
     print("\n".join(lines), flush=True)
 
 
-_STOP_EPILOG = """\
+_CONTROL_EPILOG = """\
 Stop a detached run from any terminal:
   python -m orchestrator.stop --config <CONFIG_PATH>
   python -m orchestrator.stop --root <EXPERIMENT_ROOT>
 Preview without killing: add --dry-run
 Keep dashboards running: add --keep-panels
+
+Pause/resume generation (running tasks continue):
+  python -m orchestrator.pause --config <CONFIG_PATH>
+  python -m orchestrator.pause --config <CONFIG_PATH> --status
+  python -m orchestrator.pause --config <CONFIG_PATH> --resume
 """
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Launch core + optional dashboards",
-        epilog=_STOP_EPILOG,
+        epilog=_CONTROL_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--config", required=True)
@@ -263,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if panels:
             _write_panels_marker(config, config_path, panels)
-        _print_stop_hint(
+        _print_control_hint(
             config,
             config_path,
             panels=panels,

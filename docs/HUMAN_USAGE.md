@@ -27,7 +27,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 
 重点字段：
 
-- `mode`：`cold_start` / `running` / `stopping` / `done`
+- `mode`：`cold_start` / `running` / `paused` / `stopping` / `done`
 - `counts`：`asked / queued / running / completed / failed / skipped / cancelled`
 - `target_mode` / `target_trials` / `increment_trials` / `source_total_trials` / `cumulative_baseline`：目标模式与计数
 - `max_pending` / `max_outstanding`：队列深度 / queued + running 上限（`max_outstanding` 是生效值）
@@ -36,7 +36,8 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - `watchdog`：`below_hard`、`reserve_bytes`、`hard_bytes`
 - `scheduler`：`placement_policy`、`max_running`、`max_running_per_device`、`running_by_device`、`vram_attribution`、`reservations`、`min_start_interval_s`、`last_start_ts`、`next_start_ts`、`start_gate_blocked`
 - `cold_start`：是否阶段 A、剩余预算
-- `stop_asking`：是否已停止生成新 trial
+- `paused` / `pause_file`：是否暂停生成/启动，以及 pause 文件路径
+- `stop_asking`：是否已停止生成新 trial（pause 不会置为 true）
 
 ### 2.2 资源数据
 
@@ -51,6 +52,7 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 - active-run 标记：`<EXPERIMENT_ROOT>/orchestrator/active_run.json`（含 core `pid` / `pgid` / `pid_starttime` / `pid_create_time`）
 - 面板标记：`<EXPERIMENT_ROOT>/orchestrator/panels.json`（launcher 启动面板后写入，供任意终端停止）
 - 停止/排空信号：`<EXPERIMENT_ROOT>/orchestrator/stop`、`orchestrator/drain`
+- 暂停信号：`<EXPERIMENT_ROOT>/orchestrator/pause`（存在即暂停；不会在启动时自动删除）
 - 保留面板标记：`<EXPERIMENT_ROOT>/orchestrator/keep_panels`（`orchestrator.stop --keep-panels` 临时写入，launcher 消费）
 
 ### 2.3 日志
@@ -125,12 +127,33 @@ device_indices: [0, 1, 2, 5]
 - `scheduler.reservations.overcommitted` 是否为 true、预约是否在任务结束后释放；避免账本卡死；
 - 任务 `summary.json` 的 `host_mem_bytes.source` 是 `pss` / `rss` / `unknown`；`vram_bytes.source` 是 `pid` / `self_report` / `nvml_delta` / `unknown`；unknown 不是 0；`pid_vram_bytes` 是始终采集的候选；
 - `index.jsonl` 最近任务的 `status` 是否大量 `failed` / `vram_oom` / `host_oom_guard` / `timeout`；
-- `orchestrator/active_run.json` 的 pid 是否存活；`panels.json` 是否存在过期面板 pid；`stop`/`drain`/`keep_panels` 是否有残留信号；
+- `orchestrator/active_run.json` 的 pid 是否存活；`panels.json` 是否存在过期面板 pid；`stop`/`drain`/`pause`/`keep_panels` 是否有残留信号；
 - 资源面板 `/api/overview` 是否 200（Windows 代理环境用 `curl --noproxy "*"`）。
 
-## 4. 停止
+## 4. 暂停、停止与继续
 
-### 4.1 从任意终端停止（orchestrator.stop）
+### 4.1 暂停与继续（pause）
+
+暂停生成和启动，不杀运行中任务：
+
+```bash
+python -m orchestrator.pause --config <CONFIG_PATH>
+python -m orchestrator.pause --root <EXPERIMENT_ROOT>
+python -m orchestrator.pause --config <CONFIG_PATH> --status
+python -m orchestrator.pause --config <CONFIG_PATH> --resume
+```
+
+也可以直接 `touch`/`rm <EXPERIMENT_ROOT>/orchestrator/pause`。`orchestrator.launch` 启动成功后会打印 stop 和 pause/status/resume 命令提示，可直接复制执行。
+
+- 暂停：不再 ask 新 trial，队列保留但不启动；运行中任务继续跑完并照常监控。
+- 继续：删除 pause 文件后，继续生成 trial 并启动队列；不会重跑已完成任务。
+- `state.json`：`mode=paused`、`paused=true`、`stop_asking=false`；`pause_file` 是文件路径。
+- pause 文件不会在 core 启动时自动删除；重启后仍暂停，需要显式 resume。
+- 优先级 `stop > drain > pause`：有 drain 时允许队列/运行中任务跑完，pause 不再阻止启动；有 stop 时直接取消。
+- 暂停不是冻结进程，也不是任务级 checkpoint；重启 core 后未完成任务不会恢复。
+- 暂停期间不会因为目标达成而自动收尾；恢复后才会按目标计数继续/结束。
+
+### 4.2 从任意终端停止（orchestrator.stop）
 
 SSH 断开、终端丢失，但核心和试次仍在后台时，用配置路径或实验根目录作为稳定锚点；不要用 `ps` / `pkill -f python` 猜进程：
 
@@ -156,7 +179,7 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT>
 
 如果核心异常退出后 `active_run.json` 还在，命令会提示；下次启动 core 需要时用 `python -m orchestrator.run --force`（先确认没有核心在跑）。
 
-### 4.2 正常停止
+### 4.3 正常停止
 
 - 前台运行：`Ctrl+C`。
 - 如果由 launcher 启动：launcher 的 `Ctrl+C` 会先停面板，再通过 `<EXPERIMENT_ROOT>/orchestrator/stop` 让 core 优雅退出；core 自己的信号处理也会停。
@@ -167,7 +190,7 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT>
 - 无上限（`target_trials` 和 `increment_trials` 都为 null）时，启动会打 warning；`Ctrl+C` 一次或 stop 文件结束。
 - stop 停止时：队列取消、运行中任务终止并标记 `cancelled`；`state.json` 最终 `mode=done`；active-run 标记删除。
 
-### 4.3 排空停止（drain）
+### 4.4 排空停止（drain）
 
 如果不想杀掉已排队的任务：
 
@@ -182,13 +205,14 @@ touch <EXPERIMENT_ROOT>/orchestrator/drain
 - `state.json` 的 `stop_asking=true`；
 - core 启动时会主动删除残留 `drain`，避免上次忘记删除导致这次一启动就停止生成；drain 文件本身在本次结束后可能仍存在，下次启动时清理；
 - `stop` 优先级更高：已有 `stop` 时按强制停止处理，不会等待排空；
+- 同时存在 `pause` 时 drain 优先：允许队列/运行中任务继续跑完；
 - grid 模式同样生效。
 
-### 4.4 强制停止
+### 4.5 强制停止
 
 优先用 `python -m orchestrator.stop ... --wait <秒>`；它会在优雅等待超时后自动升级 SIGKILL，不需要手工找进程。只有 `orchestrator.stop` 也失败（例如 core 处于不可中断状态、权限不足）时，才看 `logs/core.log` 并终止进程树。**先确认没有别的实验共用同一 study/DB**，不要用 `pkill -f python`。
 
-### 4.5 停止后会发生什么
+### 4.6 停止后会发生什么
 
 - 队列**不持久化**；重启 core 不会恢复未完成任务。
 - 被强杀时 storage 里可能残留 `RUNNING` trial；下次启动获得 active-run 租约后会**自动标 FAIL**。
@@ -197,6 +221,7 @@ touch <EXPERIMENT_ROOT>/orchestrator/drain
 - grid 模式下，失败、跳过和取消都记 `PRUNED`/`FAIL`，续跑会视为已覆盖；如果需要重试被 stop 打断的格子，换新的 `study.name` + `storage` + `experiment_root`。
 - `active_run.json` 在优雅退出时删除；SIGKILL 或崩溃后会残留，`orchestrator.stop` 会提示，下次启动需要时用 `--force` 接管。
 - 面板关闭不影响实验；实验结束后可单独启动面板看历史。`--keep-panels` 停止后 `panels.json` 仍保留，后续可用同一条 stop 命令关闭面板。
+- 如果 `orchestrator/pause` 仍存在，重启 core 后会保持暂停；需要 `orchestrator.pause --resume` 或删除文件。
 
 ## 5. 重启
 

@@ -493,9 +493,9 @@ def test_stop_keep_panels_without_core_returns_fast(tmp_path: Path) -> None:
             panel.kill()
 
 
-def test_launch_stop_hint_contains_commands(tmp_path: Path) -> None:
+def test_launch_control_hint_contains_commands(tmp_path: Path) -> None:
     from orchestrator.config import load_config
-    from orchestrator.launch import _print_stop_hint
+    from orchestrator.launch import _print_control_hint
 
     config = load_config(REPO / "examples" / "config.example.yaml")
     # The helper only reads paths/ports/study name; avoid writing anything.
@@ -504,8 +504,11 @@ def test_launch_stop_hint_contains_commands(tmp_path: Path) -> None:
 
     buffer = StringIO()
     with redirect_stdout(buffer):
-        _print_stop_hint(config, Path("cfg.yaml"), panels=[])
+        _print_control_hint(config, Path("cfg.yaml"), panels=[])
     text = buffer.getvalue()
     assert "python -m orchestrator.stop --config cfg.yaml" in text
     assert "python -m orchestrator.stop --root" in text
     assert "--dry-run" in text
+    assert "python -m orchestrator.pause --config cfg.yaml" in text
+    assert "python -m orchestrator.pause --config cfg.yaml --status" in text
+    assert "python -m orchestrator.pause --config cfg.yaml --resume" in text

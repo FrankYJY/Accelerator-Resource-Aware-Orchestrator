@@ -260,6 +260,19 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - 幂等：无进程时返回 0 并提示已停止；`active_run.json` 残留只提示，不自动删除，避免掩盖真实存活的核心。
 - `--detach`/PID 文件仍不做；stop CLI 不依赖 launcher 是否存活。
 
+### 4.9 暂停与继续（pause）
+
+- 语义：只暂停“生成新 trial”和“启动队列任务”，不终止运行中任务；适合“先别开新任务，等我想好再继续”。
+- 信号：`<experiment_root>/orchestrator/pause` 文件；CLI `python -m orchestrator.pause [--config|--root] [--resume|--status]`。
+- Dispatcher 在 `_maybe_ask` 和 `_schedule` 检查 pause；`_start_task` 再做一次防御，避免单次调度循环中继续启动。运行中任务的 result/monitor/watchdog 流程不变。
+- 状态：`mode=paused`、`paused=true`、`pause_file`；`stop_asking` 必须保持 false，否则 `_is_done()` 会在队列/运行清空时提前结束。
+- 恢复：删除文件；下一次循环恢复 ask 和调度。已完成 trial 不重跑，队列中未开始的任务继续。
+- 优先级 `stop > drain > pause`：drain 的目的是让已有队列/运行任务跑完，因此 drain 存在时 `_pause_requested()` 返回 false；stop 直接取消。
+- 不自动删除 pause：它是状态而不是一次性信号；重启 core 后仍暂停，需要显式 resume。
+- 不做 SIGSTOP/SIGCONT 冻结：会停掉 heartbeat/monitor/watchdog，且任务子进程仍在跑，语义不完整；暂不实现。
+- 不做任务级 checkpoint：暂停只影响调度，重启后的“继续”仍是 study 级，不是任务现场恢复。
+- 暂停期间不推进目标收尾：`_maybe_ask` 在 pause 检查处返回，目标达成要等 resume 后由下一轮循环判断；避免在队列被 pause 冻结时出现“目标已达成但队列永远不启动”的僵局。
+
 ## 5. Predictor
 
 - 历史按 `family + config_hash` 索引；记录成功/失败、观测峰值、删失下界、估计值、时长。
@@ -378,7 +391,7 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - 活跃检测：另一个 dispatcher 正在写同一 study root 时直接报错退出；stale 租约接管；`--force` 用于 PID 活着但心跳过期的场景。
 - 单服务：资源面板、HPO 面板各自命令，可独立启动。
 - 一键启动器：`python -m orchestrator.launch --config <exp>`；顺序 core → 就绪 → 面板；前台 supervisor；Ctrl+C 先停面板再停 core；core 退出则停面板；面板失败只告警；日志写 `<root>/logs/`。
-- launcher 启动成功后打印停止提示（config/root 两条命令、`--dry-run`），`--help` epilog 同样列出；launcher 被 SSH 断开或强杀时，core/面板因独立 session 仍可存活，可用 `orchestrator.stop` 定位。
+- launcher 启动成功后打印控制提示：stop（config/root、`--dry-run`、`--keep-panels`）和 pause（暂停/status/resume）；`--help` epilog 同样列出。launcher 被 SSH 断开或强杀时，core/面板因独立 session 仍可存活，可用 `orchestrator.stop` 定位。
 - `--no-panels` / `--only-panels` 拆分；`--detach` + PID 文件后续可选。
 - 为什么 launcher 不放进 core：保持可选、解耦；core 不被面板拖死。
 - 生命周期入口：`orchestrator.stop` 不依赖 launcher，直接停 core/trials/panels；`--keep-panels` 通过 `keep_panels` 标记让 launcher 跳过面板终止。
@@ -453,9 +466,11 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - `orchestrator/active_run.py`：active-run 心跳租约；活跃检测、stale 接管、`--force`；marker 记录 pid/pgid/pid_starttime/pid_create_time。
 - `orchestrator/processes.py`：跨平台进程表、/proc starttime、进程组/后代、Python `-m` 命令匹配。
 - `orchestrator/stop.py`：任意终端停止 CLI；marker 优先 + 回退扫描、PID 复用校验、自保护、核心优先、试次进程组、面板 marker/keep。
+- `orchestrator/pause.py`：pause 文件/CLI；暂停生成和队列启动，运行中继续；`--resume`/`--status`。
+- `Dispatcher`：pause 检查接入 `_maybe_ask`、`_schedule`、`_start_task`；`state.json` 增加 `paused`/`pause_file` 和 `mode=paused`。
 - `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、107 个通过测试（Windows 另有 2 个 POSIX-only skip）。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、114 个通过测试（Windows 另有 2 个 POSIX-only skip）。
 
 尚未在真实硬件验证：
 

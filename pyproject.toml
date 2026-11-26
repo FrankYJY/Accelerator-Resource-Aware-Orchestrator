@@ -29,6 +29,7 @@ dev = ["pytest>=8.0"]
 orchestrator = "orchestrator.run:main"
 orchestrator-launch = "orchestrator.launch:main"
 orchestrator-stop = "orchestrator.stop:main"
+orchestrator-pause = "orchestrator.pause:main"
 orchestrator-panel = "orchestrator.dashboard.resource.app:main"
 
 [tool.setuptools.packages.find]

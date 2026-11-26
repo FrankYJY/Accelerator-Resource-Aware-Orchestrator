@@ -19,6 +19,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - 同一 study root 有 active-run 心跳检测；续跑自动标旧 RUNNING 为 FAIL。
 - 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
 - 停止支持 `orchestrator/stop`（取消）和 `orchestrator/drain`（停止生成、等队列/运行任务跑完）；SSH 断开后可用 `python -m orchestrator.stop --config/--root` 从任意终端停止。
+- 支持 `orchestrator/pause` 文件或 `python -m orchestrator.pause` 暂停生成/启动，运行中任务继续；`--resume` 恢复。
 
 ## 文档
 
@@ -58,7 +59,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 107 passed（Windows 另有 2 个 POSIX-only skip）
+python -m pytest -q          # 期望 114 passed（Windows 另有 2 个 POSIX-only skip）
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```
@@ -86,6 +87,39 @@ python -m orchestrator.stop --config <CONFIG_PATH> --keep-panels
 - 停止顺序是**核心优先**：先让核心停止生成并取消运行中任务，避免先杀试次后被调度器重拉；核心退出后仍存活的试次再按 `state.json` 的 `pid`/`pgid` 兜底清理。
 - 试次归属用**进程组**（Runner 每个试次 `start_new_session=True`），不用命令行字符串匹配；marker/state 同时记录 PID 启动时间，PID 复用会拒绝 kill。
 - 退出码：0 干净或已停止，1 参数/确认错误，2 仍有残留或不安全 marker。
+
+## 暂停与继续
+
+暂停“生成新 trial、启动排队任务”，不杀已经在跑的任务：
+
+```bash
+# 暂停
+python -m orchestrator.pause --config <CONFIG_PATH>
+python -m orchestrator.pause --root <EXPERIMENT_ROOT>
+
+# 看状态（不改变）
+python -m orchestrator.pause --config <CONFIG_PATH> --status
+
+# 继续
+python -m orchestrator.pause --config <CONFIG_PATH> --resume
+```
+
+也可以直接创建/删除文件：
+
+```bash
+touch <EXPERIMENT_ROOT>/orchestrator/pause
+rm <EXPERIMENT_ROOT>/orchestrator/pause
+```
+
+`python -m orchestrator.launch` 启动成功后会同时打印 stop 和 pause/status/resume 命令提示。
+
+- 暂停期间：不再 ask 新 trial，队列保留但不启动；运行中任务继续跑完并照常监控。
+- 恢复后：继续生成新 trial，并启动队列中未开始的任务；不会重跑已完成任务。
+- `state.json` 会显示 `mode=paused`、`paused=true`、`stop_asking=false`。
+- pause 文件不会在 core 启动时自动删除；重启后仍处于暂停，需要显式 `--resume`/删除文件。
+- 优先级 `stop > drain > pause`：有 drain 时允许队列/运行中任务跑完，pause 不再阻止启动；有 stop 时直接取消。
+- 暂停期间不推进目标收尾；需要恢复或 stop 才会结束。
+- 暂停不是冻结，也不是任务级 checkpoint；重启 core 后未完成任务不会恢复。
 
 ## 只使用部分卡
 

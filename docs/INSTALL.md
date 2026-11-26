@@ -94,7 +94,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：107 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
+# 期望：114 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples
@@ -108,6 +108,12 @@ python -m orchestrator.run --config examples/config.example.yaml
 # 3b) 任意终端停止（另开终端；--dry-run 只预览）
 python -m orchestrator.stop --config examples/config.example.yaml --dry-run
 # 期望：列出 core/试次/面板，不杀；退出码 0
+
+# 3c) 暂停/继续（运行中 core 才有效）
+python -m orchestrator.pause --config examples/config.example.yaml --status
+python -m orchestrator.pause --config examples/config.example.yaml
+python -m orchestrator.pause --config examples/config.example.yaml --resume
+# 期望：pause 后 state.json mode=paused；resume 后继续生成/启动
 
 # 4) 网格模式示例（3 组合 × 2 遍 = 6 个 trial）
 python -m orchestrator.run --config examples/config.grid.example.yaml

@@ -34,6 +34,8 @@
 | `device_indices` 启动报 NVML/索引不可用 | `core.log`、`nvidia-smi -L` | `monitor.enable_gpu=false`、驱动/NVML 不可用、索引越界；见 §2.29 |
 | `devices` 与 `device_indices` 同时配置 | 配置校验错误 | 两者互斥，只留一个；见 §2.29 |
 | 只配置了部分卡但任务仍用别的卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | Runner 只注入选定 UUID；任务内部不要重设；见 §2.29 |
+| 创建 pause 后仍 ask/启动新任务 | `state.paused`、`pause`/`drain`/`stop` 文件 | 路径不对/同时有 drain/旧版本；见 §2.30 |
+| 重启 core 后仍不生成 trial | `orchestrator/pause` | pause 文件不会自动删除；resume 或删文件；见 §2.30 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -413,6 +415,18 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT> --dry-run
 - **配置改了没生效**：配置只在 core 启动时读取；修改 `device_indices` 后重启 core。运行中的任务不会被迁移。
 - **监控看到全部卡**：`resource_monitor/system.jsonl` 可能仍记录整机所有 NVML 卡（监控用途）；调度和 `state.json.system.devices` 只使用配置子集。
 - **索引写错不会自动回退到全部卡**：启动直接报错，这是为了避免“以为只用了 4 张，实际用了全部”的事故。
+
+### 2.30 pause 不生效 / 重启后仍暂停
+
+- 检查文件路径：`<EXPERIMENT_ROOT>/orchestrator/pause`，不是 `runs/pause` 或配置目录。
+- 看 `state.json` 的 `mode`/`paused`/`pause_file`；正常暂停时 `mode=paused`、`paused=true`、`stop_asking=false`。
+- pause 只停止“ask 新 trial”和“启动队列任务”；运行中任务会继续跑完，这是预期行为。
+- 如果同时存在 `drain`，drain 优先：会允许队列/运行中任务跑完，pause 不再阻止启动。要彻底暂停，先删除 drain。
+- 如果同时存在 `stop`，stop 优先：会取消队列/运行中任务。
+- pause 文件不会在 core 启动时自动删除；重启后仍暂停是预期行为，执行 `python -m orchestrator.pause --root <root> --resume` 或删除文件。
+- `--resume` 只删除文件；如果 core 已经退出，需要重新启动 core 才会继续生成 trial。
+- 暂停不是冻结进程；任务子进程仍在运行并占用资源。要停止它们用 `orchestrator.stop`。
+- 如果暂停期间目标已经完成，实验会正常结束；这是计数语义，不是 pause 失效。
 
 ## 3. 什么时候停下来升级问题
 

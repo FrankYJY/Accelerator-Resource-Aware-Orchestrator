@@ -33,6 +33,7 @@ python -m orchestrator.run --config examples/config.example.yaml
 python -m orchestrator.launch --no-panels --config examples/config.example.yaml
 python -m orchestrator.stop --config examples/config.example.yaml --dry-run
 python -m orchestrator.stop --root runs/demo --dry-run
+python -m orchestrator.pause --root runs/demo --status
 ```
 
 - 本地只读检查：`state.json`、`index.jsonl`、`system.jsonl`、`core.log`。
@@ -45,6 +46,7 @@ python -m orchestrator.stop --root runs/demo --dry-run
 - 杀不是本会话创建的任务/进程；
 - 在运行中的实验根目录创建 `orchestrator/stop` 或 `orchestrator/drain`（先确认用户要强制停止还是排空）；
 - 执行非 `--dry-run` 的 `python -m orchestrator.stop`（包括 `--yes` / `--keep-panels` / `--via-file`），会真实发送信号；
+- 执行 `python -m orchestrator.pause` 的暂停或 `--resume`（会改变实验是否继续生成/启动）；`--status` 只读；
 - 修改正在运行的实验配置、study DB、`state.json`、`index.jsonl`；
 - 使用 `--force` 接管 active-run 标记（先确认标记对应进程真的不是活跃运行）；
 - 把面板/端口暴露到公网或加/改鉴权；
@@ -67,7 +69,8 @@ python -m orchestrator.stop --root runs/demo --dry-run
 - `index.jsonl`：`failed` / `vram_oom` / `host_oom_guard` / `timeout` / `skipped_never_fits`；
 - `core.log`：traceback、import 错误、SQLite 错误、active-run 拒绝；
 - `orchestrator/active_run.json`：是否有另一个 dispatcher 心跳；
-- `orchestrator/stop` / `orchestrator/drain`：是否有停止请求；stop 强制取消队列/运行中任务，drain 只停止生成新 trial、等待队列/运行中任务跑完，不是 core 卡死；语义见 [HUMAN_USAGE.md](./HUMAN_USAGE.md) §4.3；
+- `orchestrator/stop` / `orchestrator/drain`：是否有停止请求；stop 强制取消队列/运行中任务，drain 只停止生成新 trial、等待队列/运行中任务跑完，不是 core 卡死；语义见 [HUMAN_USAGE.md](./HUMAN_USAGE.md) §4.4；
+- `orchestrator/pause`：存在表示暂停生成/启动，运行中继续；不是停止；`state.paused`/`mode=paused`；优先级低于 drain/stop；
 - `orchestrator/active_run.json` / `panels.json` / `keep_panels`：停止/面板归属与保留信号；`orchestrator.stop --dry-run` 可只读预览；不要用 `pkill -f python`；
 - 任务 `logs/stderr.log`：真实报错；
 - 面板：`/api/overview` 是否 200；HPO 面板是否可达；

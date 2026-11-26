@@ -261,6 +261,16 @@ Monitor
 - Windows：无进程组，`SIGTERM` 是强制终止；进程树用 psutil，优雅停止优先 `--via-file`。
 - `--detach`/PID 文件仍不做；stop CLI 不依赖它。
 
+### 8.3 暂停与继续（pause）
+
+- `orchestrator/pause` 文件存在 = 暂停；文件不自动删除，重启 core 后仍暂停。
+- 暂停期间：`_maybe_ask` 不生成新 trial；`_schedule` 不启动队列任务；运行中任务继续并照常监控；`stop_asking` 保持 false，避免 `_is_done()` 误判结束。
+- 恢复：删除文件后，下一次循环恢复 ask/调度；已完成 trial 不重跑，队列中未开始的任务继续启动。
+- 状态：`mode=paused`、`paused=true`、`pause_file=<path>`；暂停期间不得把 `stop_asking` 置 true。
+- 优先级 `stop > drain > pause`；drain 表示“让已有队列/运行任务跑完”，因此 drain 存在时 pause 不阻止启动。
+- 不做进程冻结（SIGSTOP/SIGCONT），也不做任务级 checkpoint；暂停不是任务恢复机制。
+- 暂停期间不检查/推进目标收尾；恢复后才按目标计数继续或结束。
+
 ## 9. 待定
 
 - 看门狗阈值需在目标机器上校准。

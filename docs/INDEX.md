@@ -1,6 +1,6 @@
 # 文档索引
 
-> Owner: 项目维护者 ｜ 最后复核：2026-11-23 ｜ 更新触发：行为、CLI、配置、依赖、硬件或发布方式变化
+> Owner: 项目维护者 ｜ 最后复核：2026-11-26 ｜ 更新触发：行为、CLI、配置、依赖、硬件或发布方式变化
 > Canonical language: 简体中文（README 仅有英文标题，不维护英文镜像）
 > 发布范围：内部仓库 / 研发局域网；不发布到 PyPI，不把本机端口、路径、GPU UUID 写入通用文档。
 
@@ -9,7 +9,7 @@
 - 项目：Accelerator-Resource-Aware-Orchestrator
 - 一句话：单机、单卡任务的资源感知编排器；Optuna/网格产任务，FIFO + 峰值 reservation 调度，Runner 子进程执行，PSS/VRAM 监控、预测、可选面板。
 - 运行：Python 3.10+；Windows（Git Bash + conda）/ Linux 容器；NVIDIA 监控可选；昇腾目前只有 env 接口。
-- 入口：`python -m orchestrator.run`、`python -m orchestrator.launch`、`python -m orchestrator.stop`、`python -m orchestrator.dashboard.resource`
+- 入口：`python -m orchestrator.run`、`python -m orchestrator.launch`、`python -m orchestrator.stop`、`python -m orchestrator.pause`、`python -m orchestrator.dashboard.resource`
 - 数据：`runs/`（已忽略）、Optuna SQLite、`resource_monitor/*.jsonl`、`orchestrator/state.json`
 - 主要失败模式：见 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)
 - 验证记录：见 [VERIFICATION.md](./VERIFICATION.md)

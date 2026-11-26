@@ -1,7 +1,7 @@
 # 验证记录
 
 > 读者：维护者 / 评审者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：代码、行为、依赖、硬件或配置变化
-> 最近验证：2026-11-23
+> 最近验证：2026-11-26
 
 ## 1. 环境
 
@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 107 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
+| `python -m pytest -q` | 114 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -73,6 +73,14 @@
 | `test_build_devices_uses_device_indices` | 通过；`run.build_devices` 走 `devices_by_indices`，不自动探测全部卡 |
 | `test_build_devices_fails_if_nvml_unavailable` | 通过；NVML 不可用时启动报错，不静默回退 |
 | `test_build_devices_without_selection_still_auto_detects` | 通过；未配置 devices/device_indices 时保持原自动探测行为 |
+| `test_pause_stops_new_starts_and_running_finishes` | 通过；运行中写 pause 后不再 ask/启动，当前任务跑完；state `mode=paused`、`paused=true`、`stop_asking=false`；resume 后队列任务继续完成 |
+| `test_pause_before_start_blocks_asking_until_resume` | 通过；启动前存在 pause 文件时不 ask、不启动；删除后恢复并完成目标 |
+| `test_drain_overrides_pause_for_existing_queue` | 通过；pause+drain 同时存在时，drain 优先，已有队列任务完成 |
+| `test_pause_cli_create_status_resume` | 通过；CLI 创建/status/resume，重复 resume 幂等 |
+| `test_pause_cli_with_config_anchor` | 通过；只给 `--config` 时按 experiment_root 创建 pause 文件 |
+| `test_pause_cli_invalid_root` | 通过；缺参数/root 不存在返回 1 |
+| `test_atomic_write_json_retries_permission_error` | 通过；模拟首次 `os.replace` PermissionError，第二次成功，内容正确 |
+| Windows 实核心 pause/resume | 通过；运行中 `orchestrator.pause --root` 后 `mode=paused`、running 跑完、队列保留；`--resume` 后继续生成/启动并结束。`increment_trials=2` 最终 completed=3，是既有 `completed_running` 超发语义，不是 pause 引入 |
 | TPE 并发全栈验收（临时 categorical adapter + `fake_task`） | 56 个 trial 全部 COMPLETE；51 个不同配置，distinct/completed=0.911（验收线 ≥0.9）；`max_pending=4`、`max_outstanding=8`、`max_running=4`；临时目录运行，未提交该配置 |
 | `test_scan_excludes_bash_wrapper_and_self` | 通过；只命中 `python -m orchestrator.run`；`bash -c '...'` 包装和 stop 自身被排除 |
 | `test_process_info_has_starttime_and_pgid` | Windows skip（POSIX-only）；Linux 上用 `/proc/<pid>/stat` 验证 starttime/pgid |
@@ -86,7 +94,7 @@
 | `test_stop_pid_reuse_refused` | 通过；marker starttime/create_time 不匹配时 exit 2、拒绝 kill，目标进程存活 |
 | `test_stop_keep_panels` | 通过；保留面板，核心/子进程停止；随后无 `--keep-panels` 的 stop 关闭面板 |
 | `test_stop_keep_panels_without_core_returns_fast` | 通过；只有面板、没有核心时 `--keep-panels` 直接提示已停止并保留面板，不等待 launcher |
-| `test_launch_stop_hint_contains_commands` | 通过；启动提示含 config/root 两种 stop 命令和 `--dry-run` |
+| `test_launch_control_hint_contains_commands` | 通过；启动提示含 stop 的 config/root/`--dry-run`，以及 pause 的暂停/status/resume 命令 |
 | Windows 实核心 `orchestrator.stop --dry-run` | 通过；列出真实 `orchestrator.run` 核心和当前 trial，未发信号 |
 | Windows 实核心 `orchestrator.stop --via-file --yes --wait 10` | 通过；核心 exit 0、state `mode=done`、active-run marker 删除、trial 退出 |
 | Windows 实核心 `--keep-panels`（launcher + 真实 resource/HPO 面板，临时端口） | 通过；core/launcher 退出，两个面板存活，`panels.json` 保留，`keep_panels` 被 launcher 消费；随后无 `--keep-panels` 的 stop 关闭面板 |
@@ -99,7 +107,7 @@
 | `python -m orchestrator.run --config examples/config.grid.example.yaml` | 6 个 COMPLETE trial（3 组合 × 2 遍）；`target_mode=source`、`source_total_trials=6`、`ramp_one_per_device=true`；`max_pending=4`、生效 `max_outstanding=4`；再次运行 0 新 trial |
 | 网格 + `cold_start.enabled=true`（临时配置） | 6 个 COMPLETE trial；`ramp_one_per_device=false`、`cold_start.active=false`、`per_device=3` |
 | active-run 检测（手动） | 第一个 unbounded core 运行中，第二个启动 exit 2，打印 pid/host/heartbeat；停止后 marker 删除 |
-| `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；stdout 打印实验路径、面板 URL 和 stop 命令提示；core 退出后 launcher 收掉面板；面板日志显示 listening；`--help` epilog 含 stop 命令 |
+| `python -m orchestrator.launch --config <launch-config>` | core + resource panel + optuna-dashboard 均启动；stdout 打印实验路径、面板 URL，以及 stop 和 pause/status/resume 命令提示；core 退出后 launcher 收掉面板；面板日志显示 listening；`--help` epilog 含 stop 和 pause 命令 |
 | `GET /` 资源面板 | 200（HTML） |
 | `GET /api/overview` | 200（JSON） |
 | `GET /api/system?limit=10` | 200（JSON） |

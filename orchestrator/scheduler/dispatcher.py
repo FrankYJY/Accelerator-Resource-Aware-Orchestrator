@@ -155,6 +155,8 @@ class Dispatcher:
         self._system_monitor: SystemMonitor | None = None
         self._stop_file = self.config.orchestrator_root / "stop"
         self._drain_file = self.config.orchestrator_root / "drain"
+        self._pause_file = self.config.orchestrator_root / "pause"
+        self.paused = False
 
     # ------------------------------------------------------------------
     def request_stop(self) -> None:
@@ -179,6 +181,8 @@ class Dispatcher:
             flush_every_samples=self.config.monitor.flush_every_samples,
         )
         self._system_monitor.start()
+        # Reflect a pre-existing pause file in the first state write.
+        self._pause_requested()
         if self.target_mode == "unbounded":
             logger.warning(
                 "No target_trials/increment_trials set; running unbounded. "
@@ -245,6 +249,25 @@ class Dispatcher:
         self.stop_asking = True
         return True
 
+    def _pause_requested(self) -> bool:
+        """True while generation/starting is paused.
+
+        Drain wins over pause: drain means "finish queued/running work", so
+        an existing drain file lets the queue start even if pause also exists.
+        """
+        requested = self._pause_file.exists() and not self._drain_file.exists()
+        if requested != self.paused:
+            self.paused = requested
+            if requested:
+                logger.info(
+                    "Pause file detected; not asking for new trials or "
+                    "starting queued tasks: %s",
+                    self._pause_file,
+                )
+            else:
+                logger.info("Pause cleared; resuming generation and scheduling")
+        return requested
+
     def _outstanding_count(self) -> int:
         return len(self.queue) + len(self.running)
 
@@ -252,6 +275,8 @@ class Dispatcher:
         if self.stop_asking:
             return
         if self._drain_requested():
+            return
+        if self._pause_requested():
             return
         if self._outstanding_count() >= self.max_outstanding:
             return
@@ -266,6 +291,8 @@ class Dispatcher:
             and self._outstanding_count() < self.max_outstanding
         ):
             if self._drain_requested():
+                break
+            if self._pause_requested():
                 break
             try:
                 spec = self.source.ask()
@@ -392,6 +419,8 @@ class Dispatcher:
         return (time.time() - self._last_start_ts) >= interval
 
     def _schedule(self) -> None:
+        if self._pause_requested():
+            return
         if self.cold_start_active:
             self._schedule_cold_start()
         elif self.ramp_one_per_device and not self._ramp_done:
@@ -434,6 +463,9 @@ class Dispatcher:
             if not self._start_task(pending, device, is_post_head=False):
                 self.queue.insert(chosen, pending)
                 self.counts.queued = len(self.queue)
+                if self.paused:
+                    # Do not consume this device's ramp slot while paused.
+                    self._ramp_started.discard(device.device_id)
                 continue
             allocations = self._allocations()
         if len(self._ramp_started) >= len(self.devices):
@@ -583,6 +615,8 @@ class Dispatcher:
         is_post_head: bool,
         force_reservation: bool = False,
     ) -> bool:
+        if self._pause_requested():
+            return False
         if not self._can_start_more(device.device_id):
             return False
         spec = pending.spec
@@ -841,10 +875,16 @@ class Dispatcher:
                 else (
                     "stopping"
                     if self.stop_event.is_set()
-                    else ("cold_start" if self.cold_start_active else "running")
+                    else (
+                        "paused"
+                        if self.paused
+                        else ("cold_start" if self.cold_start_active else "running")
+                    )
                 )
             ),
             "started_at": self.started_at,
+            "paused": self.paused,
+            "pause_file": str(self._pause_file),
             "counts": self.counts.to_dict(),
             "target_mode": self.target_mode,
             "target_trials": self.config.target_trials,

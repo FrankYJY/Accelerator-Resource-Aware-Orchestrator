@@ -328,6 +328,7 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT> --yes
 - 被中断的试次产物是残缺的：`result.json` 可能缺失，日志/中间文件可能不完整，不能当作有效结果。
 - grid 模式：失败、跳过和取消都会写入终态（FAIL/PRUNED），续跑会视为已覆盖；要重试被 stop 打断的格子，换新的 `study.name` + `storage` + `experiment_root`。
 - `--keep-panels` 保留只读资源/HPO 面板；面板可以独立重启，不参与数据写入。
+- 只是暂时不想开新任务时用 `python -m orchestrator.pause --config <CONFIG_PATH>`（或 `orchestrator/pause` 文件）；运行中继续，`--resume` 后继续生成/启动。pause 不是 checkpoint，重启 core 后未完成任务不会恢复。
 - 不要在流水线内部 `pkill` 自己的进程或编排器进程；停止由 `orchestrator.stop` 统一处理。
 
 ## 3. 怎么放置、怎么调用

@@ -32,7 +32,20 @@ def atomic_write_json(path: str | Path, payload: Any) -> None:
             json.dump(payload, fh, ensure_ascii=False, indent=2, default=str)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_name, p)
+        # On Windows, a concurrent reader (dashboard) can briefly hold the
+        # destination open and make os.replace fail with PermissionError.
+        last_error: PermissionError | None = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp_name, p)
+                last_error = None
+                break
+            except PermissionError as exc:
+                last_error = exc
+                if attempt < 4:
+                    time.sleep(0.02)
+        if last_error is not None:
+            raise last_error
     finally:
         if os.path.exists(tmp_name):
             try:
