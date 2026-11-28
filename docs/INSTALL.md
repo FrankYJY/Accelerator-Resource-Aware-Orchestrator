@@ -94,7 +94,7 @@ Optuna/TPE 至少修改：
 ```bash
 # 1) 单元/集成测试
 python -m pytest -q
-# 期望：114 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
+# 期望：120 passed；Windows 另有 2 个 POSIX-only skip（以当前代码为准）
 
 # 2) 语法编译
 python -m compileall -q orchestrator examples
@@ -123,6 +123,7 @@ python -m orchestrator.run --config examples/config.grid.example.yaml
 # 5) 面板（可选）
 python -m orchestrator.launch --config examples/config.example.yaml
 # 资源面板：http://<HOST>:<PORT>/api/overview
+# Study throughput：http://<HOST>:<PORT>/api/throughput?window_s=3600
 # HPO 面板：optuna-dashboard 读取同一个 SQLite
 ```
 

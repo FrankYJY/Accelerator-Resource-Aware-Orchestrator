@@ -36,6 +36,7 @@
 | 只配置了部分卡但任务仍用别的卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | Runner 只注入选定 UUID；任务内部不要重设；见 §2.29 |
 | 创建 pause 后仍 ask/启动新任务 | `state.paused`、`pause`/`drain`/`stop` 文件 | 路径不对/同时有 drain/旧版本；见 §2.30 |
 | 重启 core 后仍不生成 trial | `orchestrator/pause` | pause 文件不会自动删除；resume 或删文件；见 §2.30 |
+| Study throughput 曲线为空/不更新 | `/api/throughput`、`index.jsonl`、`state.json` | 只统计 succeeded；面板进程需重启；见 §2.31 |
 | `host_oom_guard` | `state.json` 的 `watchdog`；`system.jsonl` | 宿主内存不足；reserve/并发/外部占用；见 §2.5 |
 | `timeout` | 任务日志；`timeout_s` | 流水线卡住；超时太短 |
 | 任务用错卡 | 任务是否覆盖 `CUDA_VISIBLE_DEVICES` | 任务内部重设 env / 用物理卡号；见 §2.6 |
@@ -427,6 +428,18 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT> --dry-run
 - `--resume` 只删除文件；如果 core 已经退出，需要重新启动 core 才会继续生成 trial。
 - 暂停不是冻结进程；任务子进程仍在运行并占用资源。要停止它们用 `orchestrator.stop`。
 - 如果暂停期间目标已经完成，实验会正常结束；这是计数语义，不是 pause 失效。
+
+### 2.31 Study throughput 曲线为空 / 数值异常
+
+- 先直接查接口：`GET /api/throughput?window_s=3600&max_points=600`。
+- 只统计 `index.jsonl` 中 `status == "succeeded"` 的任务；失败/跳过/取消不算完成吞吐量，这是设计行为。
+- 没有 succeeded 记录时 points 为空，图表显示 waiting；跑完第一个 trial 后才出现。
+- 吞吐量是 **1 小时滚动窗口**：某点 = 窗口内完成数 / 实际窗口秒数 × 3600；首窗口按实际 elapsed 计算，不会按整小时低估。
+- 曲线末端跟随 `state.json` 的 `ts`；长时间无新完成时会衰减到 0，属于正常现象。
+- 面板进程要重启才能加载新的 `/api/throughput` 和前端 JS；只重启 core 不会更新已启动的旧面板进程。
+- `state.json` 缺失或损坏时，曲线止于最后完成时间，不制造人工零尾巴。
+- 前端操作：滚轮缩放、拖动平移、Shift+拖动框选、双击重置；hover 查看累计完成/窗口完成数/吞吐量。若鼠标操作无效，先硬刷新页面（浏览器缓存旧 JS）。
+- `index.jsonl` 没有轮转/清理策略；如果手工删除/截断它，历史曲线也会丢失。
 
 ## 3. 什么时候停下来升级问题
 

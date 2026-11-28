@@ -1,6 +1,6 @@
 # 文档索引
 
-> Owner: 项目维护者 ｜ 最后复核：2026-11-26 ｜ 更新触发：行为、CLI、配置、依赖、硬件或发布方式变化
+> Owner: 项目维护者 ｜ 最后复核：2026-11-28 ｜ 更新触发：行为、CLI、配置、依赖、硬件或发布方式变化
 > Canonical language: 简体中文（README 仅有英文标题，不维护英文镜像）
 > 发布范围：内部仓库 / 研发局域网；不发布到 PyPI，不把本机端口、路径、GPU UUID 写入通用文档。
 
@@ -30,6 +30,7 @@
 | [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) | 操作者/维护者 | 出问题怎么诊断和恢复 | 当前 | 新故障/支持问题 |
 | [VERIFICATION.md](./VERIFICATION.md) | 维护者/评审者 | 哪些命令跑过、结果、哪些未验证 | 当前 | 发布/行为变化 |
 | [LLM_PROMPT.md](./LLM_PROMPT.md) | Agent | 能做什么、禁止什么、何时停止 | 当前 | 操作规则变化 |
+| [HANDOVER.md](./HANDOVER.md) | 接手 Agent | 当前交接状态、关键决策、未验证项、下一步 | 当前 | 下一次交接 |
 | [../examples/README.md](../examples/README.md) | 外部接入者 | 两种使用方式、最小实现清单、环境变量、result 契约 | 当前 | 接入契约变化 |
 | [../examples/fake_search.py](../examples/fake_search.py) | 外部接入者 | Optuna/TPE 适配器示例（`suggest` + `build_task`） | 当前 | Optuna 接入契约变化 |
 | [../examples/fake_grid.py](../examples/fake_grid.py) | 外部接入者 | 网格适配器示例（`grid` + `build_task`） | 当前 | 网格接入契约变化 |

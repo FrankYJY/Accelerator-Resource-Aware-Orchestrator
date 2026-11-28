@@ -225,9 +225,9 @@ Monitor
   - 资源面板：自定义，只读文件，独立进程；
   - HPO 面板：官方 `optuna-dashboard`，独立进程。
 - 资源面板：
-  - 建议 FastAPI + 静态页 + Chart.js/Plotly；前端每 2s 轮询（可配置），自动刷新，不需要手动点；
-  - 显示主机/每卡/任务/队列/看门狗/告警；历史页按需加载；
-  - 数据源：`resource_monitor/index.jsonl`、`system.jsonl`、每任务 `summary.json`/`samples.jsonl`；`orchestrator/state.json`（dispatcher 每几秒原子写：队列、运行中、计数、看门狗状态）、`decisions.jsonl`；
+  - FastAPI + 静态页 + 原生 canvas（不依赖外网 CDN）；前端每 2s 轮询（可配置），自动刷新，不需要手动点；
+  - 显示主机/每卡/任务/队列/看门狗/告警、资源历史；新增 Study throughput：累计完成（只算 succeeded）+ 1h 滚动吞吐量（trials/hour），x 轴为时间；图表支持滚轮缩放、拖动平移、Shift+拖动框选、双击重置和 hover；
+  - 数据源：`resource_monitor/index.jsonl`、`system.jsonl`、每任务 `summary.json`/`samples.jsonl`；`orchestrator/state.json`（dispatcher 每几秒原子写：队列、运行中、计数、看门狗状态）、`decisions.jsonl`；吞吐量从 `index.jsonl` 的 `status`/`ended_at` 派生，不新增 core 写路径；
   - 自定义代码放在 `orchestrator/dashboard/resource/` 子包，启动入口独立。
 - HPO 面板：`optuna-dashboard` 读同一个 Optuna SQLite，支持 RUNNING trial 的近实时刷新；不自研；可只保留启动脚本/配置。
 - 生命周期：面板是只读消费者，可随时关闭/重启；实验结束后仍可指向历史实验根目录查看；不启动面板不影响实验和数据采集。

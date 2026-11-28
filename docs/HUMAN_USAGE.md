@@ -75,7 +75,9 @@ python -m json.tool <EXPERIMENT_ROOT>/orchestrator/state.json
 
 ### 2.5 面板
 
-- 资源面板：`http://<HOST>:<PORT>/`，默认示例 8010；总览、设备、队列、运行中、历史曲线、任务表。
+- 资源面板：`http://<HOST>:<PORT>/`，默认示例 8010；总览、设备、队列、运行中、资源历史、Study throughput、任务表。
+  - Study throughput：累计完成（只算 succeeded）+ 1h 滚动吞吐量（trials/hour），x 轴为墙钟时间；数据来自 `resource_monitor/index.jsonl`，面板重启后历史仍在。
+  - 图表操作：滚轮缩放、拖动平移、Shift+拖动框选、双击重置；hover 显示时间、累计完成、窗口内完成数和吞吐量。
 - HPO 面板：`http://<HOST>:<PORT>/`，默认示例 8011；Optuna 官方 Dashboard，读同一个 SQLite。
 - 前端资源面板每 2 秒轮询；面板可随时关闭/重启，重开指向同一实验根目录仍可看历史。
 - 研发局域网、无鉴权；不要直接暴露到公网。

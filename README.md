@@ -17,7 +17,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 - 支持 Optuna/TPE 与 `source.kind=grid` 的有限网格 n 遍模式（固定参数 trial、ramp/可选冷启动、续跑覆盖检测）。
 - Optuna TPE 使用 `constant_liar=True`，并用 `max_outstanding` 限制已 ask 未完成 trial 数，避免并发下纯类别空间重复采样。
 - 同一 study root 有 active-run 心跳检测；续跑自动标旧 RUNNING 为 FAIL。
-- 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器。
+- 资源面板（可选）+ Optuna Dashboard（可选）+ 一键启动器；资源面板含累计完成与 1h 滚动吞吐量（trials/hour）曲线，支持缩放/平移/框选。
 - 停止支持 `orchestrator/stop`（取消）和 `orchestrator/drain`（停止生成、等队列/运行任务跑完）；SSH 断开后可用 `python -m orchestrator.stop --config/--root` 从任意终端停止。
 - 支持 `orchestrator/pause` 文件或 `python -m orchestrator.pause` 暂停生成/启动，运行中任务继续；`--resume` 恢复。
 
@@ -34,6 +34,7 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 | [docs/design.md](docs/design.md) / [design_detailed.md](docs/design_detailed.md) | 设计决策与详细理由 |
 | [docs/VERIFICATION.md](docs/VERIFICATION.md) | 已验证命令、结果、未验证项 |
 | [docs/LLM_PROMPT.md](docs/LLM_PROMPT.md) | Agent 操作边界与停止条件 |
+| [docs/HANDOVER.md](docs/HANDOVER.md) | 接手 Agent 的当前交接说明 |
 | [docs/demand.md](docs/demand.md) | 需求与边界 |
 
 ## 快速开始
@@ -59,7 +60,7 @@ python -m orchestrator.launch --only-panels --config examples/config.example.yam
 首次成功检查：
 
 ```bash
-python -m pytest -q          # 期望 114 passed（Windows 另有 2 个 POSIX-only skip）
+python -m pytest -q          # 期望 120 passed（Windows 另有 2 个 POSIX-only skip）
 python -m orchestrator.run --config examples/config.example.yaml
 # 检查 runs/demo/orchestrator/state.json：mode 最终为 done
 ```

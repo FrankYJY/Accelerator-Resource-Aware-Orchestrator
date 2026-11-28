@@ -1,7 +1,7 @@
 # 验证记录
 
 > 读者：维护者 / 评审者 ｜ 状态：当前 ｜ Owner: 项目维护者 ｜ 更新触发：代码、行为、依赖、硬件或配置变化
-> 最近验证：2026-11-26
+> 最近验证：2026-11-28
 
 ## 1. 环境
 
@@ -16,7 +16,7 @@
 
 | 命令 / 检查 | 结果 |
 |---|---|
-| `python -m pytest -q` | 114 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
+| `python -m pytest -q` | 120 passed, 2 skipped（Windows；skip 为 POSIX-only `/proc` starttime 与 SIGTERM graceful 用例） |
 | `test_min_start_interval_spaces_task_starts` | 通过；`decisions.jsonl` 中相邻 `admit_now` 时间差 >= 配置间隔（容差 0.05s） |
 | `test_cumulative_target_uses_study_baseline` | 通过；baseline=2、target=5 时本次只跑 3 个 |
 | `test_active_run.py` | 通过；活跃 marker 拒绝第二个、dead PID 接管、live PID + stale heartbeat 需 `--force` |
@@ -81,6 +81,14 @@
 | `test_pause_cli_invalid_root` | 通过；缺参数/root 不存在返回 1 |
 | `test_atomic_write_json_retries_permission_error` | 通过；模拟首次 `os.replace` PermissionError，第二次成功，内容正确 |
 | Windows 实核心 pause/resume | 通过；运行中 `orchestrator.pause --root` 后 `mode=paused`、running 跑完、队列保留；`--resume` 后继续生成/启动并结束。`increment_trials=2` 最终 completed=3，是既有 `completed_running` 超发语义，不是 pause 引入 |
+| `test_throughput_empty_index` | 通过；无完成记录时 points 为空，unit=trials/hour |
+| `test_throughput_cumulative_and_one_hour_window` | 通过；仅统计 succeeded，累计完成=3，1h 窗口内=1，throughput=1.0/h；failed 不计入 |
+| `test_throughput_uses_actual_first_window` | 通过；首窗口按实际 elapsed 100s 计算，1 个完成 = 36/h，不按整 1h 低估 |
+| `test_throughput_clamps_window_and_point_count` | 通过；window_s=1 钳到 60s，max_points=1 钳到 50 |
+| `test_throughput_without_state_ends_at_last_completion` | 通过；无 state 时曲线止于最后完成时间，不产生人工零尾巴 |
+| `test_throughput_endpoint_wiring` | 通过；`/api/throughput` 返回 JSON，endpoint 读取 index/state |
+| 资源面板 `/api/throughput` smoke | 200；`unit=trials/hour`、`completed_total=2`、末点 `completed=2`、`throughput_per_hour=36.0`；HTML 含 Study throughput 卡片 |
+| Headless Chrome + CDP 交互检查 | 通过；截图确认累计完成阶梯线、1h 滚动吞吐线、双 y 轴、图例、全部/最近1h 按钮和提示文本；CDP 鼠标事件验证 wheel span 7200→6000、Shift 框选→1971.5、双击重置→7200；pan 事件保持 span 并切换 manual 模式 |
 | TPE 并发全栈验收（临时 categorical adapter + `fake_task`） | 56 个 trial 全部 COMPLETE；51 个不同配置，distinct/completed=0.911（验收线 ≥0.9）；`max_pending=4`、`max_outstanding=8`、`max_running=4`；临时目录运行，未提交该配置 |
 | `test_scan_excludes_bash_wrapper_and_self` | 通过；只命中 `python -m orchestrator.run`；`bash -c '...'` 包装和 stop 自身被排除 |
 | `test_process_info_has_starttime_and_pgid` | Windows skip（POSIX-only）；Linux 上用 `/proc/<pid>/stat` 验证 starttime/pgid |

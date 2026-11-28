@@ -378,7 +378,8 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 ## 9. 可视化
 
 - 可选、独立进程，不进入核心链路。
-- 资源面板：自定义代码放 `orchestrator/dashboard/resource/`；FastAPI + 静态 HTML/JS（不依赖外网 CDN 时可退化为表格/原生 canvas）；2s 轮询；总览/任务/历史。
+- 资源面板：自定义代码放 `orchestrator/dashboard/resource/`；FastAPI + 静态 HTML/JS + 原生 canvas（不依赖外网 CDN）；2s 轮询；总览/任务/历史。
+- Study throughput：`/api/throughput` 从 `index.jsonl` 的 `status=="succeeded"` 和 `ended_at` 派生；累计完成阶梯线 + 1h 滚动吞吐量（trials/hour），x 轴墙钟时间；首窗口按实际 elapsed 计算，state 缺失时止于最后完成时间，不制造零尾巴。前端支持滚轮缩放、拖动平移、Shift+拖动框选、双击重置和 hover；服务端按 index mtime/size 缓存解析结果。
 - HPO 面板：官方 `optuna-dashboard`，读同一 SQLite；支持 RUNNING trial 近实时刷新；不自研。
 - 生命周期：只读；随时关/重启；实验结束后指向历史根目录/DB 仍可看。
 - 部署：端口可配置，绑定 `0.0.0.0`，研发局域网，无鉴权/反代。
@@ -468,9 +469,9 @@ TPE 并发采样：`TPESampler(constant_liar=True)` 让 RUNNING trial 以虚拟�
 - `orchestrator/stop.py`：任意终端停止 CLI；marker 优先 + 回退扫描、PID 复用校验、自保护、核心优先、试次进程组、面板 marker/keep。
 - `orchestrator/pause.py`：pause 文件/CLI；暂停生成和队列启动，运行中继续；`--resume`/`--status`。
 - `Dispatcher`：pause 检查接入 `_maybe_ask`、`_schedule`、`_start_task`；`state.json` 增加 `paused`/`pause_file` 和 `mode=paused`。
-- `orchestrator/dashboard/resource`：只读资源面板，2s 轮询。
+- `orchestrator/dashboard/resource`：只读资源面板，2s 轮询；`throughput.py` 从 `index.jsonl` 派生累计完成和 1h 滚动 trials/hour，前端原生 canvas 支持缩放/平移/框选/重置/hover。
 - `orchestrator/launch.py`：一键启动 core + 两个面板，前台 supervisor。
-- `examples/` 与 `tests/`：fake 任务/搜索空间、114 个通过测试（Windows 另有 2 个 POSIX-only skip）。
+- `examples/` 与 `tests/`：fake 任务/搜索空间、120 个通过测试（Windows 另有 2 个 POSIX-only skip）。
 
 尚未在真实硬件验证：
 
