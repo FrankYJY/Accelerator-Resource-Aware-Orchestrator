@@ -1,5 +1,5 @@
 # 资源感知编排器示例配置
-# 文档：docs/design.md、docs/design_detailed.md
+# 文档：docs/reference/design.md、docs/reference/design_detailed.md
 # 运行：python -m orchestrator.launch --config examples/config.example.yaml
 #
 # 说明：

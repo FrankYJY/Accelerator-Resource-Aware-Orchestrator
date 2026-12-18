@@ -84,7 +84,7 @@ PYTHONPATH=/path/to/your_project python -m orchestrator.run --config <CONFIG_PAT
 python -m pip install -e /path/to/your_project
 ```
 
-单文件 `orch_adapter.py`：`module: orch_adapter`，`sys_path` 指向它的父目录。详见 [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md)。
+单文件 `orch_adapter.py`：`module: orch_adapter`，`sys_path` 指向它的父目录。详见 [integration_guide.md](./integration_guide.md)。
 
 ### 2.2 面板端口/依赖
 

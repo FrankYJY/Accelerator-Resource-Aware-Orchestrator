@@ -45,7 +45,7 @@ orchestrator-panel --root <EXPERIMENT_ROOT> --port <PORT>
 - `PYTHONPATH=/path/to/your_project`；
 - `pip install -e /path/to/your_project`。
 
-详见 [INTEGRATION_GUIDE.md](./INTEGRATION_GUIDE.md)。
+详见 [integration_guide.md](./integration_guide.md)。
 
 ## 3. 配置
 

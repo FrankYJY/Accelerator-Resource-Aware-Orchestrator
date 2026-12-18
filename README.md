@@ -26,16 +26,18 @@ Resource-aware scheduler for heterogeneous accelerators (NVIDIA/Ascend), with pr
 | 文档 | 用途 |
 |---|---|
 | [docs/INDEX.md](docs/INDEX.md) | 文档地图、读者、状态、更新触发 |
-| [docs/INSTALL.md](docs/INSTALL.md) | 安装、配置、验证、移动、卸载 |
-| [docs/HUMAN_USAGE.md](docs/HUMAN_USAGE.md) | 启动、观察、停止、恢复 |
-| [docs/INTEGRATION_GUIDE.md](docs/INTEGRATION_GUIDE.md) | 外部任务/流水线接入 |
+| [docs/reference/INSTALL.md](docs/reference/INSTALL.md) | 安装、配置、验证、移动、卸载 |
+| [docs/reference/HUMAN_USAGE.md](docs/reference/HUMAN_USAGE.md) | 启动、观察、停止、恢复 |
+| [docs/reference/integration_guide.md](docs/reference/integration_guide.md) | 外部任务/流水线接入 |
 | [examples/README.md](examples/README.md) | 最小接入模板与清单（含 Python/bash 流水线模板） |
-| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | 故障诊断与恢复 |
-| [docs/design.md](docs/design.md) / [design_detailed.md](docs/design_detailed.md) | 设计决策与详细理由 |
-| [docs/VERIFICATION.md](docs/VERIFICATION.md) | 已验证命令、结果、未验证项 |
-| [docs/LLM_PROMPT.md](docs/LLM_PROMPT.md) | Agent 操作边界与停止条件 |
+| [docs/reference/TROUBLESHOOTING.md](docs/reference/TROUBLESHOOTING.md) | 故障诊断与恢复 |
+| [docs/reference/design.md](docs/reference/design.md) / [design_detailed.md](docs/reference/design_detailed.md) | 设计决策与详细理由 |
+| [docs/reference/VERIFICATION.md](docs/reference/VERIFICATION.md) | 已验证命令、结果、未验证项 |
+| [docs/reference/LLM_PROMPT.md](docs/reference/LLM_PROMPT.md) | Agent 操作边界与停止条件 |
 | [docs/HANDOVER.md](docs/HANDOVER.md) | 接手 Agent 的当前交接说明 |
-| [docs/demand.md](docs/demand.md) | 需求与边界 |
+| [docs/reference/demand.md](docs/reference/demand.md) | 需求与边界 |
+| [docs/playbook/README.md](docs/playbook/README.md) | 通用批量实验方法论/使用场景（对外分享版，非本仓库契约） |
+| [docs/playbook/REPO_MAPPING.md](docs/playbook/REPO_MAPPING.md) | Playbook 与本仓库实际实现的对照（内部） |
 
 ## 快速开始
 
@@ -235,7 +237,7 @@ def build_task(*, trial_number, params, task_id, workdir, experiment_dir, config
 - `source.module` 是点号模块名，不是文件路径。单文件 `orch_adapter.py` → `module: orch_adapter` + `sys_path: ["/path/to/dir"]`；包 `pkg/adapter.py` → `module: pkg.adapter` + `sys_path: ["/path/to/parent"]`。`sys_path` 的相对路径按配置文件目录解析；只有核心进程 import 它，任务子进程不 import。
 - 设备由 Runner 通过 `CUDA_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES` 设置一次；命令里不要再传物理卡号。
 - `workdir` 是 task 元数据目录（config/result/monitor/logs）；`experiment_dir` 是任务实验文件夹（bash 产物）。`cwd` 是 `Popen` 的工作目录，省略时用 `base_dir`；相对 `cwd` 按 `base_dir` 解析。
-- 任务写 `result.json`：`{"status":"ok","objectives":[score]}`；详细契约见 `docs/design_detailed.md`。
+- 任务写 `result.json`：`{"status":"ok","objectives":[score]}`；详细契约见 `docs/reference/design_detailed.md`。
 
 ### 网格 n 遍
 
@@ -273,7 +275,7 @@ orchestrator/
   launch.py       # 一键启动器
 examples/         # fake search space + fake task + 配置
 tests/            # 单元/集成测试
-docs/             # 需求、结论、详细设计
+docs/             # reference/ 权威文档 + playbook/ 方法论 + INDEX/HANDOVER
 ```
 
 根目录的 `worker.py`、`init_study.py`、`launch_workers.sh`、`optuna_objective.py` 是早期 Optuna 原型，保留作参考，新实现不依赖它们。

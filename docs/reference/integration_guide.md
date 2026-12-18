@@ -4,7 +4,7 @@
 > 面向“任务实现和流水线与我们不同”的使用者。
 > 目标：说清楚需要了解什么、要提供什么、怎么放置和调用，以及当前这套系统对调用者的限制。
 > 相关：[INSTALL.md](./INSTALL.md)、[TROUBLESHOOTING.md](./TROUBLESHOOTING.md)、[VERIFICATION.md](./VERIFICATION.md)。
-> 最小示例：[examples/README.md](../examples/README.md)、[examples/fake_search.py](../examples/fake_search.py)（Optuna/TPE）、[examples/fake_grid.py](../examples/fake_grid.py)（网格）、[examples/fake_task.py](../examples/fake_task.py)。
+> 最小示例：[examples/README.md](../../examples/README.md)、[examples/fake_search.py](../../examples/fake_search.py)（Optuna/TPE）、[examples/fake_grid.py](../../examples/fake_grid.py)（网格）、[examples/fake_task.py](../../examples/fake_task.py)。
 
 ## 1. 这套系统负责什么、不负责什么
 
@@ -311,7 +311,7 @@ Runner 内部是 `Popen(command, cwd = TaskSpec.cwd or base_dir)`：
 
 处理：原地运行原脚本（最稳）；或复制脚本和同级资源；或让脚本用 `PIPELINE_HOME`/绝对路径/`ORCH_EXPERIMENT_DIR` 定位。不要用 `cwd` 去修复 `$0`，它改不了 argv[0]。编排器不复制/改写脚本，也不感知 `$0`。
 
-当前系统强制 result/退出码、设备 env、任务目录唯一、active-run；**输出位置和脚本只读主要靠调用者遵守**。详见 [examples/README.md](../examples/README.md)。
+当前系统强制 result/退出码、设备 env、任务目录唯一、active-run；**输出位置和脚本只读主要靠调用者遵守**。详见 [examples/README.md](../../examples/README.md)。
 
 ### 2.9 停止与清理
 
@@ -471,5 +471,5 @@ increment_trials: null
 
 - 最小适配示例：`examples/fake_search.py`（Optuna/TPE）、`examples/fake_grid.py`（网格）
 - 配置模板：`examples/config.example.yaml`、`examples/config.grid.example.yaml`
-- Runner 契约：`docs/design_detailed.md` §3、§6
-- 调度/预测：`docs/design.md`
+- Runner 契约：`docs/reference/design_detailed.md` §3、§6
+- 调度/预测：`docs/reference/design.md`

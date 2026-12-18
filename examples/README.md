@@ -8,9 +8,9 @@
 - `examples/fake_grid.py`：网格适配模块模板（`grid` + `build_task`）
 - `examples/fake_task.py`：Python 流水线/任务模板（读 config、写 result）
 - `examples/pipeline_template.sh`：bash 流水线模板
-- `docs/INTEGRATION_GUIDE.md`：完整接入契约
-- `docs/INSTALL.md` / `docs/TROUBLESHOOTING.md`：安装与故障
-- 设计文档 `docs/design*.md` 是维护者参考，不是接入必读
+- `docs/reference/integration_guide.md`：完整接入契约
+- `docs/reference/INSTALL.md` / `docs/reference/TROUBLESHOOTING.md`：安装与故障
+- 设计文档 `docs/reference/design*.md` 是维护者参考，不是接入必读
 
 ## 先选一种使用方式
 

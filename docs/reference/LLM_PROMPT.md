@@ -6,7 +6,7 @@
 
 你在这个仓库里做代码/文档/测试工作：
 
-- 先读 `README.md`、`docs/INDEX.md`、相关模块和测试；
+- 先读 `README.md`、`docs/INDEX.md`、相关模块和测试；`docs/playbook/` 是通用方法论，`docs/reference/` 才是本仓库权威契约；
 - 可以读代码、跑测试、跑 fake 示例、启动本地面板；
 - 修改代码/文档前先确认读者、任务和影响范围；
 - 不替用户做发布、删除、改历史、对外暴露等决定。
@@ -17,7 +17,8 @@
 orchestrator/          # 核心包：scheduler/runner/monitor/predictor/sources/dashboard
 examples/              # fake 搜索空间、fake 任务、示例配置
 tests/                 # pytest
-docs/                  # 需求、设计、接入、运维、故障、验证
+docs/reference/        # 需求、设计、接入、运维、故障、验证
+docs/playbook/         # 通用方法论（非本仓库契约）
 runs/                  # 实验输出（gitignore；不要提交）
 worker.py 等根文件     # 早期 Optuna 原型；新实现不依赖，不要误改
 ```
@@ -113,7 +114,7 @@ Publishability: internal | local-only | needs approval
 - 读者 × 场景 × 证据；没有读者/任务不写。
 - 通用文档用占位符：`<REPO_ROOT>`、`<EXPERIMENT_ROOT>`、`<CONFIG_PATH>`、`<ADAPTER_MODULE>`、`<HOST>`、`<PORT>`、`<DEVICE_ID>`、`<ENV_NAME>`、`<PYTHON>`。
 - 机器相关值放配置或本机笔记，不进通用文档。
-- 行为/配置/依赖变化时，同步更新 [INDEX.md](./INDEX.md)、[VERIFICATION.md](./VERIFICATION.md)、相关文档；新故障补 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)。
+- 行为/配置/依赖变化时，同步更新 [INDEX.md](../INDEX.md)、[VERIFICATION.md](./VERIFICATION.md)、相关文档；新故障补 [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)。
 - 未验证内容标 `UNVERIFIED`，不要编造命令/输出/路径。
 - 先扩展最近的文档，不为一段话新建文件。
 - 简体中文是当前 canonical language；命令、路径、代码保持原样。

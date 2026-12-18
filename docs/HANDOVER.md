@@ -1,14 +1,15 @@
 # Agent 交接说明
 
 > 读者：接手本仓库的 Agent ｜ 状态：当前交接快照 ｜ 更新触发：下一次阶段性交接
-> 长期设计以 [INDEX.md](./INDEX.md)、[design.md](./design.md)、[design_detailed.md](./design_detailed.md)、[VERIFICATION.md](./VERIFICATION.md) 为准；本文件只记录“现在接手需要知道什么”。
+> 长期设计以 [INDEX.md](./INDEX.md)、[design.md](./reference/design.md)、[design_detailed.md](./reference/design_detailed.md)、[VERIFICATION.md](./reference/VERIFICATION.md) 为准；本文件只记录“现在接手需要知道什么”。
 
 ## 1. 一分钟接手
 
 - 仓库：Accelerator-Resource-Aware-Orchestrator；分支 `main`。
-- 最新提交：以 `git log -1` 为准；本次交接提交包含 Study throughput 面板和本文件。
+- 最新提交：以 `git log -1` 为准；交接提交包含 Study throughput 面板、文档重组和本文件。
 - 本机开发环境：Windows 10、无 GPU、无 WSL；真实 Linux/GPU 结论仍未验证。
-- 先读：`docs/INDEX.md`、`README.md`、`docs/VERIFICATION.md`、`docs/TROUBLESHOOTING.md`、`docs/LLM_PROMPT.md`。
+- 先读：`docs/INDEX.md`、`README.md`、`docs/reference/VERIFICATION.md`、`docs/reference/TROUBLESHOOTING.md`、`docs/reference/LLM_PROMPT.md`。
+- 通用方法与使用场景（非本仓库契约）：`docs/playbook/README.md`；本仓库对照见 `docs/playbook/REPO_MAPPING.md`。
 - 不要 `git push`；用户自己上库。提交前需要用户明确说“提交”。
 - 不要用 `pkill -f python` 或全局模糊匹配杀进程。
 
@@ -78,6 +79,14 @@ bed3568 Add startup PID probe for per-PID VRAM attribution
 
 已验证：`tests/test_throughput.py`、`/api/throughput` smoke、Headless Chrome 截图、CDP 鼠标事件（wheel/框选/双击重置）。
 
+### 2.5 文档重组（2026-12-18）
+
+- 原有仓库级权威文档移至 `docs/reference/`；`docs/INDEX.md` 和本文件保留在 `docs/` 根目录作为入口。
+- 新增 `docs/playbook/README.md`：通用方法论/使用场景，**不是本仓库 API 契约**，已按对外分享版脱敏并保持匿名。
+- 新增 `docs/playbook/REPO_MAPPING.md`：内部对照表，说明通用术语与本仓库真实命令/配置/接口的对应关系及未实现项。
+- `docs/playbook/images/` 存配图，`docs/playbook/make_figures.py` 可选重建配图（需 matplotlib + 中文字体，不是运行时依赖）。
+- 阅读顺序：`docs/INDEX.md` → `docs/reference/`（本仓库契约/运维）→ `docs/playbook/`（方法论）→ `REPO_MAPPING.md`（差异对照）。
+
 ## 3. 代码地图
 
 ```text
@@ -97,7 +106,8 @@ orchestrator/
   sources/                  # optuna / grid / fake
   dashboard/resource/       # FastAPI 只读面板；app.py + throughput.py
 tests/                      # 120 passed, 2 skipped（Windows）
-docs/                       # 设计、运维、故障、验证
+docs/reference/             # 权威文档：设计、运维、故障、验证
+docs/playbook/              # 通用方法论（对外分享版）+ 内部映射
 ```
 
 ## 4. 用户偏好与协作约束
@@ -129,7 +139,7 @@ docs/                       # 设计、运维、故障、验证
 - 容器 PID namespace、30~40 条并发流水线长时间稳定性。
 - 浏览器端 throughput 图表的长时间/大数据量表现（已用 2h synthetic 数据验证渲染和交互）。
 
-详见 `docs/VERIFICATION.md` §3。
+详见 `docs/reference/VERIFICATION.md` §3。
 
 ## 6. 下一步建议
 
@@ -138,7 +148,7 @@ docs/                       # 设计、运维、故障、验证
 3. 用真实 4 卡子集验证 `device_indices: [0,1,2,5]`，检查 `state.json.system.devices` 只有 4 张卡、任务内部是 `cuda:0`。
 4. 用真实 `orchestrator.stop --dry-run`、实际停止、`nvidia-smi` 前后对比，记录 PID/显存变化。
 5. 打开资源面板，检查 throughput 的 1h 滚动、缩放/平移/框选/hover；长时间实验观察 index 解析性能。
-6. 如需继续开发，先看 `docs/design.md` §8.3（pause）和 `design_detailed.md` §4.8/§4.9；不要破坏现有 CLI/stop/pause/drain 语义。
+6. 如需继续开发，先看 `docs/reference/design.md` §8.3（pause）和 `docs/reference/design_detailed.md` §4.8/§4.9；不要破坏现有 CLI/stop/pause/drain 语义。
 
 ## 7. 交接检查清单
 
