@@ -185,6 +185,8 @@ scheduler:
 
 两种方式都需要 `build_task`，任务契约相同；适配模块可以同时提供两个函数，用 `source.kind` 选择入口。
 
+本仓库是独立依赖：不需要复制或修改本仓库源码；业务仓只提供适配模块、配置和流水线，两个代码仓独立版本管理，运行产物放在 `<EXPERIMENT_ROOT>`。仓库放置与连接方式见 [docs/reference/integration_guide.md](docs/reference/integration_guide.md) §3.1。
+
 ### Optuna/TPE
 
 配置里的 `source.module` 指向一个 Python 模块，提供：

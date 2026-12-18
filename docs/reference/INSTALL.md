@@ -47,6 +47,24 @@ orchestrator-panel --root <EXPERIMENT_ROOT> --port <PORT>
 
 详见 [integration_guide.md](./integration_guide.md)。
 
+### 2.4 推荐部署形态（两仓分离）
+
+本仓库是**通用编排器仓库**，不是业务项目的一部分；接入时不需要修改本仓库源码，也不要把本仓库复制进业务仓。推荐：
+
+```text
+<REPO_ROOT>/              # 通用编排器仓库，独立版本管理
+<PROJECT_ROOT>/           # 业务代码仓，独立版本管理
+  orch_adapter.py         # suggest/grid + build_task
+  pipeline/
+  configs/exp.yaml
+<EXPERIMENT_ROOT>/        # 运行产物（tasks/、resource_monitor/、orchestrator/、DB、logs/）
+```
+
+- 在 `<REPO_ROOT>` 运行 `python -m orchestrator.run --config <CONFIG_PATH>`，或用上面任一安装方式把编排器作为独立依赖。
+- 业务仓只放适配模块、配置和流水线；升级编排器时不需要改业务仓源码。
+- `<EXPERIMENT_ROOT>` 建议放在两个代码仓之外，避免运行产物进入 Git。
+- 适配模块通过 `source.sys_path`（推荐，相对配置文件）、`PYTHONPATH` 或独立安装进入核心进程的 `sys.path`；详见 [integration_guide.md](./integration_guide.md) §3.1。
+
 ## 3. 配置
 
 Optuna/TPE 使用 `examples/config.example.yaml`（适配器示例 `examples/fake_search.py`）；网格模式使用 `examples/config.grid.example.yaml`（适配器示例 `examples/fake_grid.py`）：

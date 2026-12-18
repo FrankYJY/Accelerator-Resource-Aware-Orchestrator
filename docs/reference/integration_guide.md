@@ -333,23 +333,33 @@ python -m orchestrator.stop --root <EXPERIMENT_ROOT> --yes
 
 ## 3. 怎么放置、怎么调用
 
-### 3.1 目录关系
+### 3.1 仓库放置与目录关系
 
-推荐：
+本仓库是**独立依赖**，不是业务项目的一部分。接入时不需要复制或修改本仓库源码，也不需要把业务代码搬进本仓库；两个仓库独立版本管理，通过 adapter + config 连接。
+
+推荐布局：
 
 ```
-your_project/
-  orch_adapter.py       # optuna: suggest+build_task；grid: grid+build_task
+<REPO_ROOT>/              # 本通用编排器仓库：独立版本管理，不修改
+<PROJECT_ROOT>/           # 业务代码仓：独立版本管理
+  orch_adapter.py         # optuna: suggest+build_task；grid: grid+build_task
   pipeline/...
-orchestrator/           # 本仓库/安装后的包
+  configs/
+    exp.yaml              # 可以放业务仓，也可以放独立配置目录
+<EXPERIMENT_ROOT>/        # 运行产物：tasks/、resource_monitor/、orchestrator/、DB、logs/
 ```
 
-两种方式：
+- 业务仓只提供 adapter、配置和流水线；不要复制一份编排器源码到业务仓后再改。
+- 如果本仓库功能不足，优先在本仓库增加能力，或在业务侧适配层兼容；不要在业务仓维护一份改过的编排器副本。
+- `<EXPERIMENT_ROOT>` 建议放在两个代码仓之外，避免运行产物污染 Git 仓库。
+- `TaskSpec.command` / `cwd` 指向业务仓的脚本和执行目录；`workdir` / `experiment_dir` 在 `<EXPERIMENT_ROOT>` 下由编排器管理。
 
-- 把本包装进同一个环境：`pip install -e /path/to/orchestrator`；
-- 或设置 `PYTHONPATH=/path/to/your_project:/path/to/orchestrator`。
+两种连接方式：
 
-`source.module` 必须能在**编排器核心进程**里 import；不是任务子进程的 sys.path。若使用 `orchestrator.launch`，它会以仓库根目录为 cwd 启动核心，因此外部适配模块要靠 `PYTHONPATH` 或安装包进入 sys.path。
+- 把本包装进同一个环境：`python -m pip install -e <REPO_ROOT>`；
+- 或让核心进程能找到两边模块：`source.sys_path`（推荐）或 `PYTHONPATH`。
+
+`source.module` 必须能在**编排器核心进程**里 import；不是任务子进程的 sys.path。若使用 `orchestrator.launch`，它会以仓库根目录为 cwd 启动核心，因此外部适配模块要靠 `source.sys_path`、`PYTHONPATH` 或安装包进入 sys.path。
 
 ### 3.2 启动
 

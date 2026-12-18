@@ -20,6 +20,7 @@
 | `collect_experiments.py` / xlsx 聚合 | 本仓库没有该脚本；从 `resource_monitor/index.jsonl`、`state.json` 和资源面板读取 | 通用示例；如需 xlsx 需另写聚合器 |
 | 有限重试 / 自动重试 | 当前失败任务直接 FAIL，不自动重试；队列不持久化 | **未实现**；见 [integration_guide.md](../reference/integration_guide.md) 和 [design_detailed.md](../reference/design_detailed.md) §15 |
 | 远端目录中的 `predictor/` | 本仓库实验根目录实际为 `tasks/`、`resource_monitor/`、`orchestrator/`、`logs/` 和配置的 study DB；`predictor` 是 `orchestrator/predictor/` 模块，不是实验根目录默认产物 | 目录布局需按本仓库改写 |
+| 编排器库与业务仓的关系 | 本仓库是独立依赖；业务仓只放 adapter、配置和流水线；不要复制/修改本仓库；`<EXPERIMENT_ROOT>` 独立放置 | 见 [integration_guide.md](../reference/integration_guide.md) §3.1、[INSTALL.md](../reference/INSTALL.md) §2.4 |
 
 ## 2. 本仓库当前真实入口
 

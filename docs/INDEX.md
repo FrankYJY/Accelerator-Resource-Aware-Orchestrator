@@ -71,7 +71,7 @@ docs/
 
 - 每篇文档必须有**读者**和**任务**；没有就不写。
 - 命令、路径、状态必须来自代码/测试/实际运行；未验证的标 `UNVERIFIED`。
-- 通用文档用占位符：`<REPO_ROOT>`、`<EXPERIMENT_ROOT>`、`<CONFIG_PATH>`、`<ADAPTER_MODULE>`、`<HOST>`、`<PORT>`、`<DEVICE_ID>`、`<ENV_NAME>`、`<PYTHON>`。
+- 通用文档用占位符：`<REPO_ROOT>`、`<PROJECT_ROOT>`、`<EXPERIMENT_ROOT>`、`<CONFIG_PATH>`、`<ADAPTER_MODULE>`、`<HOST>`、`<PORT>`、`<DEVICE_ID>`、`<ENV_NAME>`、`<PYTHON>`。
 - 机器相关值（真实端口、内网地址、GPU UUID、绝对路径）放配置或本机笔记，不写进通用文档。
 - 失败模式与恢复是一等公民：新故障先补 [TROUBLESHOOTING.md](./reference/TROUBLESHOOTING.md)。
 - 行为/配置/依赖变化时，同步更新 VERIFICATION 和相关文档；不要只改代码。
